@@ -12,12 +12,12 @@
     "dist": "electron-builder --win"
   },
   "dependencies": {
-    "electron-updater": "latest",
-    "koffi": "latest"
+    "electron-updater": "^6.0.0",
+    "koffi": "^2.0.0"
   },
   "devDependencies": {
-    "electron": "latest",
-    "electron-builder": "latest"
+    "electron": ">=33.0.0",
+    "electron-builder": "^26.0.0"
   },
   "build": {
     "appId": "com.flexcashcapital.crm",
