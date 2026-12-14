@@ -1,9 +1,10 @@
 name: Build the Windows app
-# Runs when a version tag (v0.1.0, v0.1.1 ...) is pushed: builds the installer and publishes it as a GitHub release,
-# which is also where the installed apps look for their updates.
+# Runs when the version in package.json changes: builds the installer and publishes it as a GitHub release
+# (v0.1.0, v0.1.1 ...), which is also where the installed apps look for their updates.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json', '.github/workflows/build.yml']
   workflow_dispatch:
 permissions:
   contents: write
