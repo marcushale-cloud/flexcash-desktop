@@ -118,6 +118,7 @@ const zoom = (() => {
   let api;
   try {
     const u = k.load('user32.dll'), kn = k.load('kernel32.dll');
+    k.struct('RECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
     api = {
       FindWindowExW: u.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)'),
       IsWindowVisible: u.func('int __stdcall IsWindowVisible(intptr_t h)'),
@@ -128,6 +129,9 @@ const zoom = (() => {
       PostMessageW: u.func('int __stdcall PostMessageW(intptr_t h, uint32_t msg, uintptr_t w, intptr_t l)'),
       ShowWindow: u.func('int __stdcall ShowWindow(intptr_t h, int cmd)'),
       SetForegroundWindow: u.func('int __stdcall SetForegroundWindow(intptr_t h)'),
+      GetForegroundWindow: u.func('intptr_t __stdcall GetForegroundWindow()'),
+      GetWindowRect: u.func('int __stdcall GetWindowRect(intptr_t h, _Out_ RECT *r)'),
+      SetWindowPos: u.func('int __stdcall SetWindowPos(intptr_t h, intptr_t after, int x, int y, int cx, int cy, uint32_t flags)'),
       OpenProcess: kn.func('intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)'),
       QueryFullProcessImageNameW: kn.func('int __stdcall QueryFullProcessImageNameW(intptr_t h, uint32_t flags, void *buf, _Inout_ uint32_t *size)'),
       CloseHandle: kn.func('int __stdcall CloseHandle(intptr_t h)'),
@@ -137,7 +141,9 @@ const zoom = (() => {
   const TITLE = 'Zoom Workplace';
   const GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, LWA_ALPHA = 2, WM_CLOSE = 0x10;
   const exeByPid = new Map();
-  function isZoom(h) {
+  const isZoom = (h) => exeOf(h) === 'zoom.exe';
+  function exeOf(h) {
+    if (!h) return '';
     const out = [0];
     api.GetWindowThreadProcessId(h, out);
     const pid = out[0];
@@ -151,7 +157,7 @@ const zoom = (() => {
       }
       exeByPid.set(pid, name.toLowerCase());
     }
-    return exeByPid.get(pid) === 'zoom.exe';
+    return exeByPid.get(pid);
   }
   function zoomWindows() {
     const out = [];
@@ -164,21 +170,42 @@ const zoom = (() => {
     return out;
   }
 
-  const ghosted = new Map();    // window -> Zoom's own style, put back exactly when it is shown on purpose
+  // Two ways to keep a window out of sight, chosen by how Zoom draws it:
+  //  - "clear": made see-through and click-through (no flash at all). Only for windows Zoom does not draw as layered
+  //    itself: on those, changing the see-through setting breaks Zoom's drawing and leaves a blank box.
+  //  - "away": moved far off the screen while hidden, and put back where it was when it is shown on purpose.
+  const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
   const allowed = new Set();    // windows opened on purpose: left alone until they are hidden again
-  let lastCall = 0, launchedAt = 0, allowUntil = 0, refocusedAt = 0;
+  let lastCall = 0, launchedAt = 0, allowUntil = 0, refocusedAt = 0, lastFgExe = '';
+  const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
   function ghost(h) {
     if (ghosted.has(h)) return;
     const ex = Number(api.GetWindowLongPtrW(h, GWL_EXSTYLE));
-    ghosted.set(h, ex);
-    api.SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW);
-    api.SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+    if (ex & WS_EX_LAYERED) {
+      const r = {};
+      api.GetWindowRect(h, r);
+      const rect = r.left > -20000 ? { x: r.left, y: r.top } : null;
+      ghosted.set(h, { mode: 'away', ex, rect });
+      api.SetWindowPos(h, 0, AWAY, AWAY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+      ghosted.set(h, { mode: 'clear', ex });
+      api.SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW);
+      api.SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+    }
   }
   function unghost(h) {
-    if (!ghosted.has(h)) return;
-    api.SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
-    api.SetWindowLongPtrW(h, GWL_EXSTYLE, ghosted.get(h));
+    const g = ghosted.get(h);
+    if (!g) return;
     ghosted.delete(h);
+    if (g.mode === 'clear') api.SetWindowLongPtrW(h, GWL_EXSTYLE, g.ex);   // dropping "layered" again restores normal drawing
+    else {
+      const r = {};
+      api.GetWindowRect(h, r);
+      if (r.left <= -20000) {
+        const p = g.rect || { x: 100, y: 100 };
+        api.SetWindowPos(h, 0, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    }
   }
   function refocus() {
     const now = Date.now();
@@ -195,15 +222,18 @@ const zoom = (() => {
     let list;
     try { list = zoomWindows(); } catch (_) { return; }
     const now = Date.now();
+    try { const fe = exeOf(api.GetForegroundWindow()); if (fe && fe !== 'zoom.exe') lastFgExe = fe; } catch (_) { /* next time */ }
     for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
     for (const h of Array.from(allowed)) if (list.indexOf(h) === -1) allowed.delete(h);
     for (const h of list) {
       const shown = !!api.IsWindowVisible(h);
       if (allowed.has(h)) { if (!shown) { allowed.delete(h); ghost(h); } continue; }
       if (!shown) { ghost(h); continue; }
-      const popup = now >= allowUntil && (now - lastCall < 10000 || now - launchedAt < 30000);
-      if (popup) { ghost(h); api.PostMessageW(h, WM_CLOSE, 0, 0); refocus(); }
-      else { unghost(h); allowed.add(h); }   // opened on purpose: show it as normal
+      // Shown on purpose: from the app's "Open Zoom", or from the taskbar or tray (Windows' own explorer.exe had the
+      // focus just before) when no call has just started. Anything else is Zoom popping up for a call.
+      const onPurpose = now < allowUntil || (lastFgExe === 'explorer.exe' && now - lastCall > 10000 && now - launchedAt > 30000);
+      if (onPurpose) { unghost(h); allowed.add(h); }
+      else { ghost(h); api.PostMessageW(h, WM_CLOSE, 0, 0); refocus(); }
     }
   }
 
