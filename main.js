@@ -279,7 +279,14 @@ const zoom = (() => {
   };
 })();
 
-ipcMain.on('fx-call', () => zoom.callActivity());
+// A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
+// from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
+// places the call again by itself once Zoom is up, so the click still ends in a call.
+let zoomCheckedAt = 0;
+ipcMain.on('fx-call', (_e, type) => {
+  zoom.callActivity();
+  if (type === 'zp-make-call' && Date.now() - zoomCheckedAt > 5000) { zoomCheckedAt = Date.now(); zoom.ensureRunning(false); }
+});
 ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
   const w = BrowserWindow.fromWebContents(e.sender);
   if (!w) return;
