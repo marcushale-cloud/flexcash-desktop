@@ -31,6 +31,7 @@ try { settings = JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch (_) { se
 const save = () => { try { fs.writeFileSync(SETTINGS, JSON.stringify(settings)); } catch (_) { /* not important */ } };
 
 let win = null;
+const MAC_FRAME = process.platform === 'win32';
 let focusedAt = 0;   // when the CRM window last had focus (to give it back after Zoom grabs it)
 
 function createWindow() {
@@ -39,8 +40,14 @@ function createWindow() {
     x: b.x, y: b.y, width: b.width, height: b.height, minWidth: 900, minHeight: 600,
     title: 'FlexCashCapital CRM', icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true, backgroundColor: '#ffffff', show: false,
+    ...(MAC_FRAME ? { titleBarStyle: 'hidden' } : {}),   // no Windows title bar: the page draws Mac-style window buttons
     webPreferences: windowPrefs(),
   });
+  if (MAC_FRAME) {
+    const frameState = () => { if (win && !win.isDestroyed()) win.webContents.send('fx-chrome', { max: win.isMaximized(), focus: win.isFocused() }); };
+    win.webContents.on('dom-ready', frameState);
+    ['maximize', 'unmaximize', 'restore', 'focus', 'blur'].forEach((ev) => win.on(ev, frameState));
+  }
   win.once('ready-to-show', () => { win.show(); if (settings.maximized !== false) win.maximize(); });
   win.on('focus', () => { focusedAt = Date.now(); });
   win.on('blur', () => { focusedAt = Date.now(); });
@@ -273,6 +280,14 @@ const zoom = (() => {
 })();
 
 ipcMain.on('fx-call', () => zoom.callActivity());
+ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (!w) return;
+  if (what === 'close') w.close();
+  else if (what === 'min') w.minimize();
+  else if (what === 'max') { if (w.isMaximized()) w.unmaximize(); else w.maximize(); }
+});
+ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || undefined }); });
 
 // ------------------------------------------------------------------ menu (press Alt to see it)
 let updateReady = false;

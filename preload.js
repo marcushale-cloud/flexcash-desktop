@@ -274,3 +274,55 @@ if (PANEL.test(location.href) && window.top !== window) {
   });
 })();
 }
+
+// ------------------------------------------------------------------ the app window's Mac-style frame (app only; the website is unchanged)
+// The app tells this page to draw it (main window only): red, yellow and green window buttons top left, and the
+// CRM's own top bar and sidebar header become the area you drag the window by, the way Mac apps work.
+const CHROME_CSS = `
+#fx-lights{position:fixed;top:16px;left:16px;z-index:2147483000;display:flex;gap:8px;-webkit-app-region:no-drag}
+#fx-lights button{width:12px;height:12px;border-radius:50%;border:0;padding:0;margin:0;display:grid;place-items:center;cursor:default;
+  box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);transition:background-color .15s,filter .1s}
+#fx-lights [data-w="close"]{background:#ff5f57}
+#fx-lights [data-w="min"]{background:#febc2e}
+#fx-lights [data-w="max"]{background:#28c840}
+#fx-lights svg{width:8px;height:8px;opacity:0;transition:opacity .12s;fill:none;stroke:rgba(0,0,0,.55);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#fx-lights:hover svg{opacity:1}
+#fx-lights button:active{filter:brightness(.82)}
+html.fx-blur #fx-lights:not(:hover) button{background:#d4d4d8;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+html:has(.app.mini) #fx-lights{left:4px;top:10px;gap:6px}
+.side-head{padding-left:84px!important}
+.app.mini .side-head{height:64px!important;padding:24px 0 0!important}
+.side-head,.top,.phone-head,#fx-drag{-webkit-app-region:drag}
+:is(.side-head,.top,.phone-head) :is(button,input,a,select,textarea,label,[role="button"],[contenteditable],[data-act],.inp,.search,.btn,.pill,svg){-webkit-app-region:no-drag}
+#fx-drag{position:fixed;top:0;left:0;right:0;height:40px;z-index:2147482000;display:none}
+html:has(#app[hidden]) #fx-drag{display:block}
+`;
+const ICONS = {
+  close: '<svg viewBox="0 0 8 8"><path d="M1.6 1.6l4.8 4.8M6.4 1.6L1.6 6.4"/></svg>',
+  min: '<svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg>',
+  max: '<svg viewBox="0 0 8 8"><path d="M2.2 5.8V2.2h3.6M5.8 2.2v3.6H2.2" /></svg>',
+};
+function installChrome() {
+  if (document.getElementById('fx-lights') || !document.body) return;
+  const st = document.createElement('style');
+  st.id = 'fx-chrome-css'; st.textContent = CHROME_CSS;
+  document.head.appendChild(st);
+  const lights = document.createElement('div');
+  lights.id = 'fx-lights';
+  lights.innerHTML = ['close', 'min', 'max'].map((w) => '<button type="button" data-w="' + w + '" tabindex="-1" aria-label="' +
+    ({ close: 'Close', min: 'Minimize', max: 'Full size' })[w] + '">' + ICONS[w] + '</button>').join('');
+  lights.addEventListener('click', (e) => { const b = e.target.closest('button[data-w]'); if (b) ipcRenderer.send('fx-win', b.dataset.w); });
+  lights.addEventListener('contextmenu', (e) => { e.preventDefault(); ipcRenderer.send('fx-menu'); });   // right-click: the app's menu
+  document.body.appendChild(lights);
+  const drag = document.createElement('div');
+  drag.id = 'fx-drag';
+  document.body.appendChild(drag);
+}
+ipcRenderer.on('fx-chrome', (_e, s) => {
+  const go = () => {
+    installChrome();
+    document.documentElement.classList.toggle('fx-blur', !s.focus);
+    document.documentElement.classList.toggle('fx-max', !!s.max);
+  };
+  if (document.body) go(); else document.addEventListener('DOMContentLoaded', go, { once: true });
+});
