@@ -17,6 +17,11 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Tag this version (the release needs it)
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if git ls-remote --exit-code --tags origin "$v" >/dev/null; then echo "$v already tagged"; else git tag "$v" && git push origin "$v"; fi
       # On failure the end of the build's output is shown as an annotation (readable without signing in to GitHub)
       - name: Build and publish
         shell: bash
