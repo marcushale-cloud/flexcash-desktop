@@ -1,0 +1,52 @@
+{
+  "name": "flexcash-desktop",
+  "productName": "FlexCashCapital CRM",
+  "version": "0.1.0",
+  "description": "The FlexCashCapital CRM as a Windows app: opens app.flexcashcapital.com, has the Zoom panel helper built in, starts Zoom and keeps its big window out of the way during calls.",
+  "main": "main.js",
+  "author": "FlexCashCapital Inc.",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "dependencies": {
+    "electron-updater": "latest",
+    "koffi": "latest"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "com.flexcashcapital.crm",
+    "productName": "FlexCashCapital CRM",
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**"
+    ],
+    "icon": "assets/icon.png",
+    "win": {
+      "target": "nsis",
+      "artifactName": "FlexCashCapital-CRM-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "FlexCashCapital CRM",
+      "runAfterFinish": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "marcushale-cloud",
+        "repo": "flexcash-desktop",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
