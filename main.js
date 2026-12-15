@@ -3,7 +3,7 @@
 // inside Zoom's panel (preload.js), starts Zoom if it isn't running, and keeps Zoom's big window out of the way during
 // calls. The CRM website is not changed by any of this and keeps working in Chrome as before.
 'use strict';
-const { app, BrowserWindow, WebContentsView, Menu, shell, session, ipcMain, dialog, clipboard, powerMonitor, net } = require('electron');
+const { app, BrowserWindow, Menu, shell, session, ipcMain, dialog, clipboard, powerMonitor, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
@@ -53,13 +53,12 @@ function createWindow() {
   const showWin = () => {
     if (shown || !win) return;
     shown = true; win.show(); if (settings.maximized !== false) win.maximize();
-    // Windows doesn't draw a view that was attached while its window was hidden: attached again now that it shows
-    setTimeout(() => { if (overlayOn && overlay && win && !win.isDestroyed()) { try { win.contentView.removeChildView(overlay); win.contentView.addChildView(overlay); } catch (_) { /* next */ } placeOverlay(); overlay.webContents.invalidate(); } }, 60);
-    [250, 800].forEach((ms) => setTimeout(placeOverlay, ms));
+    if (overlayOn && overlay && !overlay.isDestroyed()) overlay.show();
+    [0, 250, 800].forEach((ms) => setTimeout(placeOverlay, ms));
   };
   win.once('ready-to-show', showWin);
   setTimeout(showWin, 4000);
-  ['resize', 'maximize', 'unmaximize', 'restore'].forEach((ev) => win.on(ev, () => setTimeout(placeOverlay, 0)));
+  ['resize', 'move', 'maximize', 'unmaximize', 'restore'].forEach((ev) => win.on(ev, () => setTimeout(placeOverlay, 0)));
   startEpisode('start', showWin);
   win.on('focus', () => { focusedAt = Date.now(); win.flashFrame(false); });
   win.on('blur', () => { focusedAt = Date.now(); });
@@ -402,16 +401,24 @@ const page = { reported: false, loadedAt: 0, busy: false, session: false };   //
 let pageFailed = false, quitting = false;
 let overlay = null, overlayOn = false, leaveTimer = null;
 let episode = '', episodeDoneAt = 0, startFinished = false, connecting = 0, lastCallAt = 0, onShown = null, shownAt = 0;
+// The screen is its own borderless window, owned by the CRM window and laid exactly over its content area: it stays
+// on top of the CRM, moves and resizes with it, and hides when it's minimized. (A view inside the CRM window wasn't
+// drawn on Windows.)
 function placeOverlay() {
-  if (!overlay || !win || win.isDestroyed()) return;
-  const [w, h] = win.getContentSize();
-  overlay.setBounds({ x: 0, y: 0, width: w, height: h });
+  if (!overlay || overlay.isDestroyed() || !win || win.isDestroyed()) return;
+  const b = win.getContentBounds();
+  overlay.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
 }
+let fadeTimer = null;
 function overlayShow() {
   if (!win || win.isDestroyed()) return;
-  clearTimeout(leaveTimer); leaveTimer = null;
-  if (!overlay) {
-    overlay = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+  clearTimeout(leaveTimer); leaveTimer = null; clearInterval(fadeTimer); fadeTimer = null;
+  if (!overlay || overlay.isDestroyed()) {
+    overlay = new BrowserWindow({ parent: win, frame: false, show: false, resizable: false, movable: false, minimizable: false, maximizable: false,
+      fullscreenable: false, skipTaskbar: true, hasShadow: false, backgroundColor: '#f9f9f9', title: 'FlexCashCapital CRM',
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+      webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+    overlay.setMenu(null);
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (e) => e.preventDefault());
     overlay.webContents.once('did-finish-load', () => { rlog('screen loaded'); pushReady(); if (onShown) { onShown(); onShown = null; } });
@@ -422,23 +429,29 @@ function overlayShow() {
       const lv = e && e.level != null ? e.level : level, m = e && e.message != null ? e.message : msg;
       if (lv === 'error' || lv === 'warning' || lv >= 2) rlog('screen: ' + String(m).slice(0, 200));
     });
-    overlay.webContents.loadFile(path.join(__dirname, 'ready.html'));
+    overlay.on('closed', () => { overlay = null; overlayOn = false; });
+    overlay.loadFile(path.join(__dirname, 'ready.html'));
   } else overlay.webContents.send('ready-reset');
-  overlay.setBackgroundColor('#f9f9f9');   // solid while up (a see-through view shows black on Windows before it has drawn)
-  if (!overlayOn) { win.contentView.addChildView(overlay); overlayOn = true; shownAt = Date.now(); rlog('screen shown (' + (episode || '-') + ')'); }
   placeOverlay();
-  try { overlay.webContents.invalidate(); } catch (_) { /* drawn anyway */ }
+  try { overlay.setOpacity(1); } catch (_) { /* not on this system */ }
+  if (!overlayOn) { overlayOn = true; shownAt = Date.now(); rlog('screen shown (' + (episode || '-') + ')'); }
+  if (!win.isMinimized()) { if (win.isVisible()) overlay.show(); else overlay.showInactive(); }
   pushReady();
 }
 function overlayHide(why) {
-  if (!overlay || !overlayOn || leaveTimer) return;
+  if (!overlay || overlay.isDestroyed() || !overlayOn || leaveTimer) return;
   rlog('screen hidden: ' + (why || ''));
-  overlay.setBackgroundColor('#00000000');   // see-through for the fade, so the CRM shows through as it goes
   overlay.webContents.send('ready-leave');
+  // fades out (the CRM shows through as it goes), then hides
+  let o = 1;
+  clearInterval(fadeTimer);
+  fadeTimer = setInterval(() => { o -= 0.12; try { if (overlay && !overlay.isDestroyed()) overlay.setOpacity(Math.max(0, o)); } catch (_) { /* hidden below */ } if (o <= 0) { clearInterval(fadeTimer); fadeTimer = null; } }, 30);
   leaveTimer = setTimeout(() => {
-    leaveTimer = null;
-    if (overlayOn && win && !win.isDestroyed()) { try { win.contentView.removeChildView(overlay); } catch (_) { /* gone */ } overlayOn = false; win.webContents.focus(); }
-  }, 600);
+    leaveTimer = null; clearInterval(fadeTimer); fadeTimer = null;
+    if (overlay && !overlay.isDestroyed()) overlay.hide();
+    overlayOn = false;
+    if (win && !win.isDestroyed()) { win.focus(); win.webContents.focus(); }
+  }, 420);
 }
 function startEpisode(kind, then) {
   episode = kind; episodeDoneAt = 0; connecting = 0;
@@ -545,8 +558,9 @@ ipcMain.on('fx-call', (_e, type) => {
   if (type !== 'crm-idle') lastCallAt = Date.now();
   if (type === 'zp-make-call' && Date.now() - zoomCheckedAt > 5000) { zoomCheckedAt = Date.now(); zoom.ensureRunning(false); }
 });
-ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
-  const w = BrowserWindow.fromWebContents(e.sender) || win;
+ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons (on the CRM, or on the Getting ready screen)
+  let w = BrowserWindow.fromWebContents(e.sender) || win;
+  if (w && w.getParentWindow && w.getParentWindow()) w = w.getParentWindow();
   if (!w) return;
   if (what === 'close') w.close();
   else if (what === 'min') w.minimize();

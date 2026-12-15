@@ -17,7 +17,6 @@
 html,body{height:100%;margin:0}
 body{font:14px/20px "Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--app);
   -webkit-font-smoothing:antialiased;overflow:hidden;user-select:none;cursor:default}
-.drag{position:fixed;inset:0 0 auto 0;height:44px;-webkit-app-region:drag}
 #lights{position:fixed;top:16px;left:16px;display:flex;gap:8px;-webkit-app-region:no-drag;z-index:2}
 #lights button{width:12px;height:12px;border-radius:50%;border:0;padding:0;display:grid;place-items:center;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2)}
 #lights [data-w=close]{background:#ff5f57} #lights [data-w=min]{background:#febc2e} #lights [data-w=max]{background:#28c840}
@@ -90,7 +89,6 @@ h1{margin:0;font-size:24px;line-height:32px;font-weight:650;letter-spacing:-.017
 </style>
 </head>
 <body class="working">
-<div class="drag"></div>
 <div id="lights">
   <button type="button" data-w="close" tabindex="-1" aria-label="Close"><svg viewBox="0 0 8 8"><path d="M1.6 1.6l4.8 4.8M6.4 1.6L1.6 6.4"/></svg></button>
   <button type="button" data-w="min" tabindex="-1" aria-label="Minimize"><svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg></button>
