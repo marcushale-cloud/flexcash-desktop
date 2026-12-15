@@ -3,7 +3,7 @@
 // inside Zoom's panel (preload.js), starts Zoom if it isn't running, and keeps Zoom's big window out of the way during
 // calls. The CRM website is not changed by any of this and keeps working in Chrome as before.
 'use strict';
-const { app, BrowserWindow, Menu, shell, session, ipcMain, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, shell, session, ipcMain, dialog, clipboard, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
@@ -184,7 +184,8 @@ const zoom = (() => {
   //  - "away": moved far off the screen while hidden, and put back where it was when it is shown on purpose.
   const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
   const allowed = new Set();    // windows opened on purpose: left alone until they are hidden again
-  let lastCall = 0, launchedAt = 0, allowUntil = 0, refocusedAt = 0, lastFgExe = '';
+  let lastCall = 0, launchedAt = 0, allowUntil = 0, refocusedAt = 0, lastFgExe = '', inCallUntil = 0;
+  const closedAt = new Map();   // window -> when it was last asked to close
   const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
   function ghost(h) {
     if (ghosted.has(h)) return;
@@ -233,6 +234,7 @@ const zoom = (() => {
     try { const fe = exeOf(api.GetForegroundWindow()); if (fe && fe !== 'zoom.exe') lastFgExe = fe; } catch (_) { /* next time */ }
     for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
     for (const h of Array.from(allowed)) if (list.indexOf(h) === -1) allowed.delete(h);
+    for (const h of Array.from(closedAt.keys())) if (list.indexOf(h) === -1) closedAt.delete(h);
     for (const h of list) {
       const shown = !!api.IsWindowVisible(h);
       if (allowed.has(h)) { if (!shown) { allowed.delete(h); ghost(h); } continue; }
@@ -240,8 +242,12 @@ const zoom = (() => {
       // Shown on purpose: from the app's "Open Zoom", or from the taskbar or tray (Windows' own explorer.exe had the
       // focus just before) when no call has just started. Anything else is Zoom popping up for a call.
       const onPurpose = now < allowUntil || (lastFgExe === 'explorer.exe' && now - lastCall > 10000 && now - launchedAt > 30000);
-      if (onPurpose) { unghost(h); allowed.add(h); }
-      else { ghost(h); api.PostMessageW(h, WM_CLOSE, 0, 0); refocus(); }
+      if (onPurpose) { unghost(h); allowed.add(h); continue; }
+      ghost(h);   // out of sight at once
+      // Asked to close (back to the tray) once, not over and over, and never while a call is on: during a call Zoom
+      // keeps its window, and a stream of close requests got in the way of the call itself (hang up, call events).
+      if (now > inCallUntil && now - (closedAt.get(h) || 0) > 5000) { closedAt.set(h, now); api.PostMessageW(h, WM_CLOSE, 0, 0); }
+      refocus();
     }
   }
 
@@ -263,13 +269,19 @@ const zoom = (() => {
         return;
       }
       if (show) allowUntil = Date.now() + 30000; else launchedAt = Date.now();
-      try { spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); } catch (e) { console.error('zoom start', e); }
+      try { spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); } catch (e) { console.error('zoom start', e); return; }
+      tellPage('started');   // the CRM starts its Zoom panel again once Zoom is up (the panel only finds Zoom when it starts)
     });
   }
   return {
     ready: true,
-    callActivity() { lastCall = Date.now(); },
-    start() { setInterval(tick, 15); ensureRunning(false); },
+    callActivity(type) {
+      lastCall = Date.now();
+      if (/ringing|connected|make-call/.test(type || '')) inCallUntil = Date.now() + 3 * 3600e3;   // until Zoom says it ended
+      else if (/ended|log-completed/.test(type || '')) inCallUntil = Date.now() + 5000;
+    },
+    // Zoom is kept running all day: started with the app, and again within 2 minutes if it was quit
+    start() { setInterval(tick, 15); ensureRunning(false); setInterval(() => ensureRunning(false), 120000); },
     ensureRunning,
     open() {   // the app's "Open Zoom": shows Zoom's window as normal (to sign in, check settings...)
       allowUntil = Date.now() + 30000;
@@ -284,8 +296,11 @@ const zoom = (() => {
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
 // places the call again by itself once Zoom is up, so the click still ends in a call.
 let zoomCheckedAt = 0;
+function tellPage(what) { if (win && !win.isDestroyed()) win.webContents.send('fx-zoom', what); }
+// The computer woke up or was unlocked: Zoom's panel in the CRM is started again (it loses its connection in sleep)
+app.whenReady().then(() => { try { powerMonitor.on('resume', () => setTimeout(() => tellPage('resumed'), 8000)); powerMonitor.on('unlock-screen', () => tellPage('resumed')); } catch (_) { /* older Windows */ } });
 ipcMain.on('fx-call', (_e, type) => {
-  zoom.callActivity();
+  zoom.callActivity(type);
   if (type === 'zp-make-call' && Date.now() - zoomCheckedAt > 5000) { zoomCheckedAt = Date.now(); zoom.ensureRunning(false); }
 });
 ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
