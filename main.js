@@ -389,10 +389,13 @@ const zoom = (() => {
 // each done by itself where it can be, with one button where a person has to act, until calls can go out. During the
 // day, the same screen comes back if one of those breaks and stays broken (never during a call). Rules: readycheck.js.
 const ready = require('./readycheck').createReady();
+const LOG = [];   // the last things the screen did (Help > Status shows them, for support)
+function rlog(what) { LOG.push(new Date().toLocaleTimeString() + '  ' + what); if (LOG.length > 40) LOG.shift(); }
+process.on('uncaughtException', (e) => rlog('error: ' + (e && e.stack || e).toString().slice(0, 300)));
 const page = { reported: false, loadedAt: 0, busy: false, session: false };   // from the CRM page
 let pageFailed = false, quitting = false;
 let overlay = null, overlayOn = false, leaveTimer = null;
-let episode = '', episodeDoneAt = 0, startFinished = false, connecting = 0, lastCallAt = 0, onShown = null;
+let episode = '', episodeDoneAt = 0, startFinished = false, connecting = 0, lastCallAt = 0, onShown = null, shownAt = 0;
 function placeOverlay() {
   if (!overlay || !win || win.isDestroyed()) return;
   const [w, h] = win.getContentSize();
@@ -406,15 +409,23 @@ function overlayShow() {
     overlay.setBackgroundColor('#00000000');
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (e) => e.preventDefault());
-    overlay.webContents.once('did-finish-load', () => { pushReady(); if (onShown) { onShown(); onShown = null; } });
+    overlay.webContents.once('did-finish-load', () => { rlog('screen loaded'); pushReady(); if (onShown) { onShown(); onShown = null; } });
+    overlay.webContents.on('did-fail-load', (_e, code, d) => rlog('screen failed to load: ' + code + ' ' + d));
+    overlay.webContents.on('preload-error', (_e, _p, err) => rlog('screen preload error: ' + (err && err.message)));
+    overlay.webContents.on('render-process-gone', (_e, d) => rlog('screen crashed: ' + (d && d.reason)));
+    overlay.webContents.on('console-message', (e, level, msg) => {
+      const lv = e && e.level != null ? e.level : level, m = e && e.message != null ? e.message : msg;
+      if (lv === 'error' || lv === 'warning' || lv >= 2) rlog('screen: ' + String(m).slice(0, 200));
+    });
     overlay.webContents.loadFile(path.join(__dirname, 'ready.html'));
   } else overlay.webContents.send('ready-reset');
-  if (!overlayOn) { win.contentView.addChildView(overlay); overlayOn = true; }
+  if (!overlayOn) { win.contentView.addChildView(overlay); overlayOn = true; shownAt = Date.now(); rlog('screen shown (' + (episode || '-') + ')'); }
   placeOverlay();
   pushReady();
 }
-function overlayHide() {
+function overlayHide(why) {
   if (!overlay || !overlayOn || leaveTimer) return;
+  rlog('screen hidden: ' + (why || ''));
   overlay.webContents.send('ready-leave');
   leaveTimer = setTimeout(() => {
     leaveTimer = null;
@@ -426,10 +437,11 @@ function startEpisode(kind, then) {
   if (then) onShown = then;
   overlayShow();
 }
-function endEpisode() {
+function endEpisode(why) {
   if (episode === 'start') startFinished = true;
+  rlog('finished ' + (episode || '-') + ': ' + (why || ''));
   episode = ''; episodeDoneAt = 0; connecting = 0;
-  overlayHide();
+  overlayHide(why);
 }
 function pushReady() {
   if (!overlay || !overlayOn) return;
@@ -473,21 +485,23 @@ function readyTick() {
   if (episode) {
     if (connecting && (v.steps.find((x) => x.id === 'line').state === 'ok' || now - connecting > 180000)) connecting = 0;
     const away = v.aside || connecting;   // signing in to the CRM, or to Zoom's panel: the screen steps aside meanwhile
-    if (away && overlayOn) overlayHide();
+    if (away && overlayOn) overlayHide(v.aside ? 'sign-in' : 'connecting Zoom');
     else if (!away && !overlayOn && !v.done) overlayShow();
+    // done: the green check shows for a moment (and the screen is up at least 2.5 seconds, so it's never a flash)
     if (v.done) {
-      if (!episodeDoneAt) { episodeDoneAt = now; if (!overlayOn && episode === 'recover') { endEpisode(); return; } if (!overlayOn) overlayShow(); }
-      else if (now - episodeDoneAt > 1700) endEpisode();
+      if (!episodeDoneAt) { episodeDoneAt = now; rlog('all ready'); if (!overlayOn && episode === 'recover') { endEpisode('ready'); return; } if (!overlayOn) overlayShow(); }
+      else if (now - episodeDoneAt > 1900 && now - shownAt > 2500) endEpisode('ready');
     } else episodeDoneAt = 0;
   } else if (startFinished) {
     const why = ready.recover(v, now, busy);
-    if (why) startEpisode('recover');
+    if (why) { rlog('something broke: ' + why); startEpisode('recover'); }
   }
   pushReady();
 }
 setInterval(readyTick, 1000);
 ipcMain.on('ready-act', (_e, id) => {
-  if (id === 'continue') { if (episode === 'recover') ready.snooze(Date.now()); endEpisode(); }
+  rlog('pressed ' + id);
+  if (id === 'continue') { if (episode === 'recover') ready.snooze(Date.now()); endEpisode('continue anyway'); }
   else if (id === 'zoom-download') shell.openExternal('https://zoom.us/download').catch(() => {});
   else if (id === 'zoom-start') { zoomEnsureAt = Date.now(); zoom.ensureRunning(true); }
   else if (id === 'zoom-open') zoom.open();
@@ -555,7 +569,12 @@ function buildMenu() {
       { label: 'Open Zoom', accelerator: 'CmdOrCtrl+Shift+Z', enabled: zoom.ready, click: () => zoom.open() },
       { label: 'Start Zoom if it is closed', enabled: zoom.ready, click: () => zoom.ensureRunning(false) },
       { label: 'Check everything again', click: () => { if (!episode) startEpisode('recover'); } },
-      { label: 'Zoom status', click: () => dialog.showMessageBox(win, { title: 'Zoom status', message: 'What the app sees of Zoom', detail: zoom.describe() }) },
+      { label: 'Status', click: () => {
+        const v = ready.view(Date.now());
+        dialog.showMessageBox(win, { title: 'Status', message: 'What the app sees',
+          detail: v.steps.map((x) => x.label + ': ' + x.state + (x.detail ? ' (' + x.detail + ')' : '')).join('\n') + '\n\n' + zoom.describe().split('\n\nZoom windows')[0] +
+            '\n\nScreen: ' + (episode || 'not up') + '\n' + LOG.slice(-15).join('\n') });
+      } },
     ] },
     { label: 'Help', submenu: [
       { label: 'Version ' + app.getVersion(), enabled: false },
