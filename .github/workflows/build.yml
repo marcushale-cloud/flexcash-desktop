@@ -22,6 +22,15 @@ jobs:
         run: |
           v="v$(node -p "require('./package.json').version")"
           if git ls-remote --exit-code --tags origin "$v" >/dev/null; then echo "$v already tagged"; else git tag "$v" && git push origin "$v"; fi
+      # The release is made first, once: the installer and its update files then upload into it side by side (two uploads
+      # each trying to create it at the same moment failed one build)
+      - name: Create the release
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --title "$v" --notes "FlexCashCapital CRM $v"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # On failure the end of the build's output is shown as an annotation (readable without signing in to GitHub)
       - name: Build and publish
         shell: bash
