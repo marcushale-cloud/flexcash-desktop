@@ -50,7 +50,13 @@ function createWindow() {
   }
   // The window shows at once with the "Getting ready" screen over it (the CRM loads underneath, or waits for the internet)
   let shown = false;
-  const showWin = () => { if (shown || !win) return; shown = true; win.show(); if (settings.maximized !== false) win.maximize(); };
+  const showWin = () => {
+    if (shown || !win) return;
+    shown = true; win.show(); if (settings.maximized !== false) win.maximize();
+    // Windows doesn't draw a view that was attached while its window was hidden: attached again now that it shows
+    setTimeout(() => { if (overlayOn && overlay && win && !win.isDestroyed()) { try { win.contentView.removeChildView(overlay); win.contentView.addChildView(overlay); } catch (_) { /* next */ } placeOverlay(); overlay.webContents.invalidate(); } }, 60);
+    [250, 800].forEach((ms) => setTimeout(placeOverlay, ms));
+  };
   win.once('ready-to-show', showWin);
   setTimeout(showWin, 4000);
   ['resize', 'maximize', 'unmaximize', 'restore'].forEach((ev) => win.on(ev, () => setTimeout(placeOverlay, 0)));
@@ -405,8 +411,7 @@ function overlayShow() {
   if (!win || win.isDestroyed()) return;
   clearTimeout(leaveTimer); leaveTimer = null;
   if (!overlay) {
-    overlay = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
-    overlay.setBackgroundColor('#00000000');
+    overlay = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (e) => e.preventDefault());
     overlay.webContents.once('did-finish-load', () => { rlog('screen loaded'); pushReady(); if (onShown) { onShown(); onShown = null; } });
@@ -419,13 +424,16 @@ function overlayShow() {
     });
     overlay.webContents.loadFile(path.join(__dirname, 'ready.html'));
   } else overlay.webContents.send('ready-reset');
+  overlay.setBackgroundColor('#f9f9f9');   // solid while up (a see-through view shows black on Windows before it has drawn)
   if (!overlayOn) { win.contentView.addChildView(overlay); overlayOn = true; shownAt = Date.now(); rlog('screen shown (' + (episode || '-') + ')'); }
   placeOverlay();
+  try { overlay.webContents.invalidate(); } catch (_) { /* drawn anyway */ }
   pushReady();
 }
 function overlayHide(why) {
   if (!overlay || !overlayOn || leaveTimer) return;
   rlog('screen hidden: ' + (why || ''));
+  overlay.setBackgroundColor('#00000000');   // see-through for the fade, so the CRM shows through as it goes
   overlay.webContents.send('ready-leave');
   leaveTimer = setTimeout(() => {
     leaveTimer = null;
