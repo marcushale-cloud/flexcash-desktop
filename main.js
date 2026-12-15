@@ -115,9 +115,10 @@ function permissions() {
 
 // ------------------------------------------------------------------ Zoom (Windows)
 // Zoom brings its big "Zoom Workplace" window forward whenever a call is placed or rings, and has no setting to stop it.
-// The app keeps that window see-through and click-through ahead of time, so when Zoom shows it for a call nothing
-// appears; then it closes it (Zoom only hides it: Zoom, the call and the small Assistant box carry on) and gives
-// the CRM its focus back. When you open Zoom yourself (taskbar, tray icon, or the app's menu), it shows as normal.
+// The app keeps that window see-through ahead of time while it is hidden, so a call popup shows nothing, gives the CRM
+// its focus back, and puts the window away once the call is over. Opened any other way (desktop icon, Start menu,
+// taskbar, tray, search, Zoom starting in the morning, or the app's "Open Zoom"), Zoom shows as normal at the first
+// click. The rules are in zoompolicy.js, with tests in test/zoompolicy.test.js.
 const zoom = (() => {
   const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {} };
   if (process.platform !== 'win32') return off;
@@ -130,6 +131,7 @@ const zoom = (() => {
     api = {
       FindWindowExW: u.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)'),
       IsWindowVisible: u.func('int __stdcall IsWindowVisible(intptr_t h)'),
+      IsIconic: u.func('int __stdcall IsIconic(intptr_t h)'),
       GetWindowThreadProcessId: u.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32_t *pid)'),
       GetWindowLongPtrW: u.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t h, int i)'),
       SetWindowLongPtrW: u.func('intptr_t __stdcall SetWindowLongPtrW(intptr_t h, int i, intptr_t v)'),
@@ -183,9 +185,8 @@ const zoom = (() => {
   //    itself: on those, changing the see-through setting breaks Zoom's drawing and leaves a blank box.
   //  - "away": moved far off the screen while hidden, and put back where it was when it is shown on purpose.
   const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
-  const allowed = new Set();    // windows opened on purpose: left alone until they are hidden again
-  let lastCall = 0, launchedAt = 0, allowUntil = 0, refocusedAt = 0, lastFgExe = '', inCallUntil = 0;
-  const closedAt = new Map();   // window -> when it was last asked to close
+  const policy = require('./zoompolicy').createPolicy();   // when to keep it out of sight (see zoompolicy.js)
+  let refocusedAt = 0;
   const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
   function ghost(h) {
     if (ghosted.has(h)) return;
@@ -228,26 +229,19 @@ const zoom = (() => {
     }, 60);
   }
   function tick() {
-    let list;
+    let list, fg = 0;
     try { list = zoomWindows(); } catch (_) { return; }
     const now = Date.now();
-    try { const fe = exeOf(api.GetForegroundWindow()); if (fe && fe !== 'zoom.exe') lastFgExe = fe; } catch (_) { /* next time */ }
+    try { fg = api.GetForegroundWindow(); policy.foreground(exeOf(fg)); } catch (_) { /* next time */ }
     for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
-    for (const h of Array.from(allowed)) if (list.indexOf(h) === -1) allowed.delete(h);
-    for (const h of Array.from(closedAt.keys())) if (list.indexOf(h) === -1) closedAt.delete(h);
-    for (const h of list) {
-      const shown = !!api.IsWindowVisible(h);
-      if (allowed.has(h)) { if (!shown) { allowed.delete(h); ghost(h); } continue; }
-      if (!shown) { ghost(h); continue; }
-      // Shown on purpose: from the app's "Open Zoom", or from the taskbar or tray (Windows' own explorer.exe had the
-      // focus just before) when no call has just started. Anything else is Zoom popping up for a call.
-      const onPurpose = now < allowUntil || (lastFgExe === 'explorer.exe' && now - lastCall > 10000 && now - launchedAt > 30000);
-      if (onPurpose) { unghost(h); allowed.add(h); continue; }
-      ghost(h);   // out of sight at once
-      // Asked to close (back to the tray) once, not over and over, and never while a call is on: during a call Zoom
-      // keeps its window, and a stream of close requests got in the way of the call itself (hang up, call events).
-      if (now > inCallUntil && now - (closedAt.get(h) || 0) > 5000) { closedAt.set(h, now); api.PostMessageW(h, WM_CLOSE, 0, 0); }
-      refocus();
+    const wins = list.map((h) => ({ h, shown: !!api.IsWindowVisible(h) && !api.IsIconic(h), fg: h === fg }));
+    for (const a of policy.tick(now, wins)) {
+      try {
+        if (a.do === 'ghost') ghost(a.h);
+        else if (a.do === 'unghost') unghost(a.h);
+        else if (a.do === 'close') api.PostMessageW(a.h, WM_CLOSE, 0, 0);   // back to the tray, once, after the call
+        else if (a.do === 'refocus') refocus();
+      } catch (e) { console.error('zoom window', e && e.message); }
     }
   }
 
@@ -268,26 +262,23 @@ const zoom = (() => {
         }
         return;
       }
-      if (show) allowUntil = Date.now() + 30000; else launchedAt = Date.now();
+      if (show) policy.open(Date.now());
       try { spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); } catch (e) { console.error('zoom start', e); return; }
+      policy.started(Date.now());
       tellPage('started');   // the CRM starts its Zoom panel again once Zoom is up (the panel only finds Zoom when it starts)
     });
   }
   return {
     ready: true,
-    callActivity(type) {
-      lastCall = Date.now();
-      if (/ringing|connected|make-call/.test(type || '')) inCallUntil = Date.now() + 3 * 3600e3;   // until Zoom says it ended
-      else if (/ended|log-completed/.test(type || '')) inCallUntil = Date.now() + 5000;
-    },
+    callActivity(type) { policy.call(type, Date.now()); },
     // Zoom is kept running all day: started with the app, and again within 2 minutes if it was quit
     start() { setInterval(tick, 15); ensureRunning(false); setInterval(() => ensureRunning(false), 120000); },
     ensureRunning,
     open() {   // the app's "Open Zoom": shows Zoom's window as normal (to sign in, check settings...)
-      allowUntil = Date.now() + 30000;
+      policy.open(Date.now());
       const list = zoomWindows();
       if (!list.length) return ensureRunning(true);
-      for (const h of list) { unghost(h); allowed.add(h); api.ShowWindow(h, 9); api.SetForegroundWindow(h); }
+      for (const h of list) { unghost(h); api.ShowWindow(h, 9); api.SetForegroundWindow(h); }
     },
   };
 })();

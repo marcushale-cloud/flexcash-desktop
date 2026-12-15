@@ -14,6 +14,7 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
       app: true,
       focus: () => ipcRenderer.send('fx-focus'),   // a notification was clicked: bring the app to the front
       attention: () => ipcRenderer.send('fx-attention'),   // something new while the app is behind: the taskbar icon flashes
+      idle: () => ipcRenderer.send('fx-call', 'crm-idle'),   // no call on in the CRM: Zoom opens as normal again even if Zoom never said a call ended
     });
   } catch (_) { /* already there */ }
   window.addEventListener('message', (e) => {
