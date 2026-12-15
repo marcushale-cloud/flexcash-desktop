@@ -17,8 +17,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - name: Test the Zoom window rules
-        run: node test/zoompolicy.test.js
+      - name: Test the Zoom window rules and the Getting ready steps
+        run: node test/zoompolicy.test.js && node test/readycheck.test.js
       - name: Tag this version (the release needs it)
         shell: bash
         run: |

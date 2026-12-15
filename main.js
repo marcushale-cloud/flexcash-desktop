@@ -3,7 +3,7 @@
 // inside Zoom's panel (preload.js), starts Zoom if it isn't running, and keeps Zoom's big window out of the way during
 // calls. The CRM website is not changed by any of this and keeps working in Chrome as before.
 'use strict';
-const { app, BrowserWindow, Menu, shell, session, ipcMain, dialog, clipboard, powerMonitor } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, shell, session, ipcMain, dialog, clipboard, powerMonitor, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
@@ -48,10 +48,19 @@ function createWindow() {
     win.webContents.on('dom-ready', frameState);
     ['maximize', 'unmaximize', 'restore', 'focus', 'blur'].forEach((ev) => win.on(ev, frameState));
   }
-  win.once('ready-to-show', () => { win.show(); if (settings.maximized !== false) win.maximize(); });
+  // The window shows at once with the "Getting ready" screen over it (the CRM loads underneath, or waits for the internet)
+  let shown = false;
+  const showWin = () => { if (shown || !win) return; shown = true; win.show(); if (settings.maximized !== false) win.maximize(); };
+  win.once('ready-to-show', showWin);
+  setTimeout(showWin, 4000);
+  ['resize', 'maximize', 'unmaximize', 'restore'].forEach((ev) => win.on(ev, () => setTimeout(placeOverlay, 0)));
+  startEpisode('start', showWin);
   win.on('focus', () => { focusedAt = Date.now(); win.flashFrame(false); });
   win.on('blur', () => { focusedAt = Date.now(); });
-  win.on('close', () => {
+  win.on('close', (e) => {
+    // Closing in the middle of a calling session: asked once (it stops the calls)
+    if (!quitting && page.session && dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Keep the CRM open', 'Close anyway'], defaultId: 0, cancelId: 0,
+      title: 'FlexCashCapital CRM', message: "You're in a calling session.", detail: 'Closing the CRM stops your calls. Close it anyway?' }) === 0) { e.preventDefault(); return; }
     settings.maximized = win.isMaximized();
     if (!settings.maximized && !win.isMinimized()) settings.bounds = win.getBounds();
     save();
@@ -65,8 +74,13 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => setTimeout(() => {
     if (zoomStartedAt && Date.now() - zoomStartedAt < 180000 && win && !win.isDestroyed()) win.webContents.send('fx-zoom', 'started', zoomStartedAt);
   }, 1500));
+  win.webContents.on('did-finish-load', () => { if (!pageFailed) page.loadedAt = Date.now(); });
+  win.webContents.on('did-start-navigation', (d) => { if (d && d.isMainFrame && !d.isSameDocument) { page.reported = false; ready.set({ page: '', line: '' }); } });
+  // No connection: tried again as soon as the CRM answers (checked every few seconds), and every 10 seconds anyway
   win.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
-    if (isMain && code !== -3) setTimeout(() => { if (win && !win.isDestroyed()) win.loadURL(url || CRM); }, 10000);
+    if (!isMain || code === -3) return;
+    pageFailed = true;
+    setTimeout(() => { if (pageFailed && win && !win.isDestroyed()) win.loadURL(url || CRM); }, 10000);
   });
 }
 const windowPrefs = () => ({
@@ -126,7 +140,7 @@ function permissions() {
 // taskbar, tray, search, Zoom starting in the morning, or the app's "Open Zoom"), Zoom shows as normal at the first
 // click. The rules are in zoompolicy.js, with tests in test/zoompolicy.test.js.
 const zoom = (() => {
-  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {}, restoreAll() {} };
+  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {}, restoreAll() {}, status: () => ({ installed: null, running: null, signedIn: null }), describe: () => 'Zoom is only handled on Windows.' };
   if (process.platform !== 'win32') return off;
   let k;
   try { k = require('koffi'); } catch (err) { console.error('koffi', err); return off; }
@@ -137,6 +151,7 @@ const zoom = (() => {
     api = {
       FindWindowExW: u.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)'),
       IsWindowVisible: u.func('int __stdcall IsWindowVisible(intptr_t h)'),
+      GetClassNameW: u.func('int __stdcall GetClassNameW(intptr_t h, void *buf, int max)'),
       IsIconic: u.func('int __stdcall IsIconic(intptr_t h)'),
       GetWindowThreadProcessId: u.func('uint32_t __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32_t *pid)'),
       GetWindowLongPtrW: u.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t h, int i)'),
@@ -259,6 +274,8 @@ const zoom = (() => {
     const wins = list.map((h) => ({ h, shown: !!api.IsWindowVisible(h) && !api.IsIconic(h), fg: h === fg }));
     // Zoom has just started (its windows appeared): the CRM's Zoom panel is started again once Zoom is up
     if (list.length && !hadZoom && now - appStartedAt > 3000 && now - zoomStartedAt > 30000) { policy.started(now); tellPage('started'); }
+    // Zoom was quit (from its tray icon, or it crashed): started again in a few seconds, not at the next 2-minute check
+    if (!list.length && hadZoom) setTimeout(() => ensureRunning(false), 4000);
     hadZoom = list.length > 0;
     for (const a of policy.tick(now, wins)) {
       try {
@@ -275,10 +292,58 @@ const zoom = (() => {
     path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Zoom', 'bin', 'Zoom.exe'),
     path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Zoom', 'bin', 'Zoom.exe'),
   ];
+  // What's known about Zoom right now (for the "Getting ready" screen): installed, running, signed in
+  const known = { installed: null, running: null, updating: false, checkedAt: 0 };
+  const exePath = () => EXE_PATHS.find((p) => { try { return fs.existsSync(p); } catch (_) { return false; } });
+  function checkRunning(cb) {
+    // the whole list once: Zoom.exe, and Zoom's own updater (Zoom is never started while it updates itself)
+    execFile('tasklist', ['/NH', '/FO', 'CSV'], { windowsHide: true, maxBuffer: 4 << 20 }, (err, out) => {
+      if (err) { if (cb) cb(null); return; }
+      const names = String(out || '').split(/\r?\n/).map((l) => (l.split('","')[0] || '').replace(/^"/, '').toLowerCase());
+      known.running = names.includes('zoom.exe');
+      known.updating = names.some((n) => /^(installer|zoominstaller|zoomupdater|zoom_updater|zoominstallerfull)\.exe$/.test(n));
+      known.installed = !!exePath();
+      known.checkedAt = Date.now();
+      if (cb) cb(known.running);
+    });
+  }
+  // Signed in: Zoom's main window is there. Signed out: only its sign-in window is. Neither: not known (Zoom is
+  // starting, or sits in the tray with no windows), which never stops anything.
+  function findClass(cls, shownOnly) {
+    let h = 0;
+    for (let i = 0; i < 20; i++) { h = api.FindWindowExW(0, h, cls, null); if (!h) return 0; if (isZoom(h) && (!shownOnly || api.IsWindowVisible(h))) return h; }
+    return 0;
+  }
+  function signedIn() {
+    try {
+      if (findClass('ZPPTMainFrmWndClassEx')) return true;
+      if (findClass('ZPFTEWndClass', true)) return false;   // its sign-in window, on screen (a hidden leftover one never counts)
+    } catch (_) { /* not known */ }
+    return null;
+  }
+  function classOf(h) { const buf = Buffer.alloc(512); const n = api.GetClassNameW(h, buf, 256); return buf.toString('utf16le', 0, Math.max(0, n) * 2); }
+  // Help > Zoom status: what the app sees (for support)
+  function describe() {
+    const out = [];
+    let h = 0;
+    try {
+      for (let i = 0; i < 4000; i++) {
+        h = api.FindWindowExW(0, h, null, null);
+        if (!h) break;
+        if (!isZoom(h)) continue;
+        out.push(classOf(h) + (api.IsWindowVisible(h) ? ' (shown)' : ''));
+      }
+    } catch (e) { out.push('error: ' + (e && e.message)); }
+    const s = signedIn();
+    return 'Zoom installed: ' + (known.installed == null ? 'checking' : known.installed ? 'yes' : 'no') +
+      '\nZoom running: ' + (known.running == null ? 'checking' : known.running ? 'yes' : 'no') + (known.updating ? ' (updating itself)' : '') +
+      '\nZoom signed in: ' + (s == null ? 'not known' : s ? 'yes' : 'no') +
+      '\n\nZoom windows (' + out.length + '):\n' + (out.slice(0, 25).join('\n') || 'none');
+  }
   function ensureRunning(show) {
-    execFile('tasklist', ['/FI', 'IMAGENAME eq Zoom.exe', '/NH'], { windowsHide: true }, (err, out) => {
-      if (!err && /zoom\.exe/i.test(out || '')) return;
-      const exe = EXE_PATHS.find((p) => { try { return fs.existsSync(p); } catch (_) { return false; } });
+    checkRunning((running) => {
+      if (running || running == null || known.updating) return;
+      const exe = exePath();
       if (!exe) {
         if (!settings.noZoomWarned) {
           settings.noZoomWarned = true; save();
@@ -290,6 +355,7 @@ const zoom = (() => {
       if (show) policy.open(Date.now());
       try { spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref(); } catch (e) { console.error('zoom start', e); return; }
       policy.started(Date.now());
+      known.running = true;
       tellPage('started');   // the CRM starts its Zoom panel again once Zoom is up (the panel only finds Zoom when it starts)
     });
   }
@@ -306,6 +372,9 @@ const zoom = (() => {
     },
     restoreAll,
     ensureRunning,
+    checkRunning,
+    describe,
+    status: () => ({ installed: known.installed, running: known.running, updating: known.updating, signedIn: signedIn() }),
     open() {   // the app's "Open Zoom": shows Zoom's window as normal (to sign in, check settings...)
       policy.open(Date.now());
       const list = zoomWindows();
@@ -314,6 +383,129 @@ const zoom = (() => {
     },
   };
 })();
+
+// ------------------------------------------------------------------ "Getting ready" (ready.html over the CRM)
+// When the app opens: internet, the CRM signed in, Zoom running and signed in, and the CRM's phone line connected,
+// each done by itself where it can be, with one button where a person has to act, until calls can go out. During the
+// day, the same screen comes back if one of those breaks and stays broken (never during a call). Rules: readycheck.js.
+const ready = require('./readycheck').createReady();
+const page = { reported: false, loadedAt: 0, busy: false, session: false };   // from the CRM page
+let pageFailed = false, quitting = false;
+let overlay = null, overlayOn = false, leaveTimer = null;
+let episode = '', episodeDoneAt = 0, startFinished = false, connecting = 0, lastCallAt = 0, onShown = null;
+function placeOverlay() {
+  if (!overlay || !win || win.isDestroyed()) return;
+  const [w, h] = win.getContentSize();
+  overlay.setBounds({ x: 0, y: 0, width: w, height: h });
+}
+function overlayShow() {
+  if (!win || win.isDestroyed()) return;
+  clearTimeout(leaveTimer); leaveTimer = null;
+  if (!overlay) {
+    overlay = new WebContentsView({ webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    overlay.setBackgroundColor('#00000000');
+    overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    overlay.webContents.on('will-navigate', (e) => e.preventDefault());
+    overlay.webContents.once('did-finish-load', () => { pushReady(); if (onShown) { onShown(); onShown = null; } });
+    overlay.webContents.loadFile(path.join(__dirname, 'ready.html'));
+  } else overlay.webContents.send('ready-reset');
+  if (!overlayOn) { win.contentView.addChildView(overlay); overlayOn = true; }
+  placeOverlay();
+  pushReady();
+}
+function overlayHide() {
+  if (!overlay || !overlayOn || leaveTimer) return;
+  overlay.webContents.send('ready-leave');
+  leaveTimer = setTimeout(() => {
+    leaveTimer = null;
+    if (overlayOn && win && !win.isDestroyed()) { try { win.contentView.removeChildView(overlay); } catch (_) { /* gone */ } overlayOn = false; win.webContents.focus(); }
+  }, 600);
+}
+function startEpisode(kind, then) {
+  episode = kind; episodeDoneAt = 0; connecting = 0;
+  if (then) onShown = then;
+  overlayShow();
+}
+function endEpisode() {
+  if (episode === 'start') startFinished = true;
+  episode = ''; episodeDoneAt = 0; connecting = 0;
+  overlayHide();
+}
+function pushReady() {
+  if (!overlay || !overlayOn) return;
+  const v = ready.view(Date.now());
+  overlay.webContents.send('ready-state', Object.assign({}, v, { mode: episode || 'start', name: ready.facts.name, phone: ready.facts.phone, version: app.getVersion() }));
+}
+// The CRM answering (its health check): every 3 seconds while the screen is up, every 5 otherwise
+let serverChecking = false, serverCheckedAt = 0;
+function checkServer(now) {
+  if (serverChecking || now - serverCheckedAt < (overlayOn ? 3000 : 5000)) return;
+  serverChecking = true; serverCheckedAt = now;
+  net.fetch(CRM + 'api/health', { cache: 'no-store', signal: AbortSignal.timeout(6000) })
+    .then((r) => r.ok).catch(() => false)
+    .then((ok) => {
+      serverChecking = false;
+      ready.set({ server: ok });
+      if (ok && pageFailed && win && !win.isDestroyed()) { pageFailed = false; win.loadURL(CRM); }   // the internet is back: open the CRM now
+    });
+}
+let zoomCheckAt = 0, zoomEnsureAt = 0, wasSignedIn = null;
+function readyTick() {
+  if (!win || win.isDestroyed()) return;
+  const now = Date.now();
+  let online = true;
+  try { online = net.isOnline(); } catch (_) { /* assume online */ }
+  ready.set({ online });
+  if (!online) ready.set({ server: false });
+  checkServer(now);
+  if (zoom.ready && now - zoomCheckAt > (overlayOn ? 2500 : 6000)) { zoomCheckAt = now; zoom.checkRunning(); }
+  const z = zoom.status();
+  ready.set({ zoomInstalled: z.installed, zoomRunning: z.running, zoomSignedIn: z.signedIn, zoomStartedAt });
+  // Zoom not running: started (every 15 seconds while it isn't, not while it updates itself)
+  if (zoom.ready && z.installed && z.running === false && !z.updating && now - zoomEnsureAt > 15000) { zoomEnsureAt = now; zoom.ensureRunning(false); }
+  // Zoom just finished signing in (after starting, or after being signed out): the CRM's phone line is started again
+  if (z.signedIn === true && wasSignedIn !== true && (wasSignedIn === false || (zoomStartedAt && now - zoomStartedAt < 120000))) tellPage('ready');
+  if (z.signedIn != null) wasSignedIn = z.signedIn;
+  // an older CRM page that doesn't report: taken as signed in and connected once it has loaded
+  if (!page.reported && page.loadedAt && now - page.loadedAt > 10000) ready.set({ page: 'app', line: 'ok' });
+  const v = ready.view(now);
+  const busy = page.busy || now - lastCallAt < 90000;
+  if (episode) {
+    if (connecting && (v.steps.find((x) => x.id === 'line').state === 'ok' || now - connecting > 180000)) connecting = 0;
+    const away = v.aside || connecting;   // signing in to the CRM, or to Zoom's panel: the screen steps aside meanwhile
+    if (away && overlayOn) overlayHide();
+    else if (!away && !overlayOn && !v.done) overlayShow();
+    if (v.done) {
+      if (!episodeDoneAt) { episodeDoneAt = now; if (!overlayOn && episode === 'recover') { endEpisode(); return; } if (!overlayOn) overlayShow(); }
+      else if (now - episodeDoneAt > 1700) endEpisode();
+    } else episodeDoneAt = 0;
+  } else if (startFinished) {
+    const why = ready.recover(v, now, busy);
+    if (why) startEpisode('recover');
+  }
+  pushReady();
+}
+setInterval(readyTick, 1000);
+ipcMain.on('ready-act', (_e, id) => {
+  if (id === 'continue') { if (episode === 'recover') ready.snooze(Date.now()); endEpisode(); }
+  else if (id === 'zoom-download') shell.openExternal('https://zoom.us/download').catch(() => {});
+  else if (id === 'zoom-start') { zoomEnsureAt = Date.now(); zoom.ensureRunning(true); }
+  else if (id === 'zoom-open') zoom.open();
+  else if (id === 'line-connect') { connecting = Date.now(); overlayHide(); if (win) win.webContents.send('fx-cmd', 'connect'); }
+  else if (id === 'line-retry') { if (win) win.webContents.send('fx-cmd', 'retry'); }
+  else if (id === 'reload') { if (win) win.loadURL(CRM); }
+});
+// The CRM page says where it is: the sign-in screen or the app, who is signed in, whether this person makes calls,
+// the phone line, and whether a call or a calling session is on
+ipcMain.on('fx-status', (e, s) => {
+  if (!win || e.sender !== win.webContents || !s || typeof s !== 'object') return;
+  page.reported = true;
+  page.busy = !!s.busy; page.session = !!s.session;
+  ready.set({ page: s.page === 'app' || s.page === 'login' ? s.page : '', name: String(s.name || '').slice(0, 60), phone: s.phone !== false,
+    line: ['ok', 'work', 'signin', 'fail'].includes(s.line) ? s.line : '' });
+});
+ipcMain.handle('fx-zoom-status', () => zoom.status());
+ipcMain.on('fx-open-zoom', () => zoom.open());
 
 // A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
@@ -328,10 +520,11 @@ function tellPage(what) {
 app.whenReady().then(() => { try { powerMonitor.on('resume', () => setTimeout(() => tellPage('resumed'), 8000)); powerMonitor.on('unlock-screen', () => tellPage('resumed')); } catch (_) { /* older Windows */ } });
 ipcMain.on('fx-call', (_e, type) => {
   zoom.callActivity(type);
+  if (type !== 'crm-idle') lastCallAt = Date.now();
   if (type === 'zp-make-call' && Date.now() - zoomCheckedAt > 5000) { zoomCheckedAt = Date.now(); zoom.ensureRunning(false); }
 });
 ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
-  const w = BrowserWindow.fromWebContents(e.sender);
+  const w = BrowserWindow.fromWebContents(e.sender) || win;
   if (!w) return;
   if (what === 'close') w.close();
   else if (what === 'min') w.minimize();
@@ -339,7 +532,7 @@ ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
 });
 ipcMain.on('fx-attention', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
 ipcMain.on('fx-focus', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });   // a notification was clicked
-ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || undefined }); });
+ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || win || undefined }); });
 
 // ------------------------------------------------------------------ menu (press Alt to see it)
 let updateReady = false;
@@ -361,6 +554,8 @@ function buildMenu() {
     { label: 'Zoom', submenu: [
       { label: 'Open Zoom', accelerator: 'CmdOrCtrl+Shift+Z', enabled: zoom.ready, click: () => zoom.open() },
       { label: 'Start Zoom if it is closed', enabled: zoom.ready, click: () => zoom.ensureRunning(false) },
+      { label: 'Check everything again', click: () => { if (!episode) startEpisode('recover'); } },
+      { label: 'Zoom status', click: () => dialog.showMessageBox(win, { title: 'Zoom status', message: 'What the app sees of Zoom', detail: zoom.describe() }) },
     ] },
     { label: 'Help', submenu: [
       { label: 'Version ' + app.getVersion(), enabled: false },
@@ -382,7 +577,7 @@ function checkUpdates(byHand) {
     if (byHand && (!r || !r.updateInfo || r.updateInfo.version === app.getVersion())) dialog.showMessageBox({ message: 'You have the latest version (' + app.getVersion() + ').' });
   }).catch((e) => { if (byHand) dialog.showMessageBox({ type: 'warning', message: "Couldn't check for updates.", detail: String(e && e.message || e).slice(0, 200) }); });
 }
-function restartToUpdate() { if (updater) updater.quitAndInstall(true, true); }
+function restartToUpdate() { if (updater) { quitting = true; updater.quitAndInstall(true, true); } }
 function setupUpdates() {
   if (!app.isPackaged) return;
   try { updater = require('electron-updater').autoUpdater; } catch (e) { console.error('updater', e); return; }
@@ -411,5 +606,6 @@ if (!app.requestSingleInstanceLock()) {
     setupUpdates();
   });
   app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { quitting = true; });
   app.on('will-quit', () => { try { zoom.restoreAll(); } catch (_) { /* closing anyway */ } });   // Zoom's windows back as they were
 }

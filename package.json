@@ -1,7 +1,7 @@
 {
   "name": "flexcash-desktop",
   "productName": "FlexCashCapital CRM",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "description": "The FlexCashCapital CRM as a Windows app: opens app.flexcashcapital.com, has the Zoom panel helper built in, starts Zoom and keeps its big window out of the way during calls.",
   "main": "main.js",
   "author": "FlexCashCapital Inc.",
@@ -26,6 +26,9 @@
       "main.js",
       "preload.js",
       "zoompolicy.js",
+      "readycheck.js",
+      "ready.html",
+      "ready-preload.js",
       "assets/**"
     ],
     "icon": "assets/icon.png",

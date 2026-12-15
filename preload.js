@@ -15,6 +15,10 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
       focus: () => ipcRenderer.send('fx-focus'),   // a notification was clicked: bring the app to the front
       attention: () => ipcRenderer.send('fx-attention'),   // something new while the app is behind: the taskbar icon flashes
       idle: () => ipcRenderer.send('fx-call', 'crm-idle'),   // no call on in the CRM: Zoom opens as normal again even if Zoom never said a call ended
+      // for the "Getting ready" screen: where the page is (sign-in or the app), who, calls or not, the phone line, busy
+      status: (s) => { try { ipcRenderer.send('fx-status', JSON.parse(JSON.stringify(s || {}))); } catch (_) { /* next time */ } },
+      zoomStatus: () => ipcRenderer.invoke('fx-zoom-status'),   // { installed, running, signedIn } (true, false or null)
+      openZoom: () => ipcRenderer.send('fx-open-zoom'),
     });
   } catch (_) { /* already there */ }
   window.addEventListener('message', (e) => {
@@ -22,8 +26,14 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
     if (zoomOrigin(e.origin) && d && typeof d.type === 'string' && d.type.indexOf('zp-call-') === 0) ipcRenderer.send('fx-call', d.type);
   });
   // the app started the Zoom app, or the computer woke up: the CRM starts its Zoom panel again while nobody is on a call
+  // 'ready': Zoom has just finished signing in (after starting, or after being signed out)
+  const EV = { started: 'fx-zoom-started', resumed: 'fx-resumed', ready: 'fx-zoom-ready' };
   ipcRenderer.on('fx-zoom', (_e, what, at) => {
-    try { window.dispatchEvent(new CustomEvent(what === 'started' ? 'fx-zoom-started' : 'fx-resumed', { detail: { at: Number(at) || Date.now() } })); } catch (_) { /* next time */ }
+    try { if (EV[what]) window.dispatchEvent(new CustomEvent(EV[what], { detail: { at: Number(at) || Date.now() } })); } catch (_) { /* next time */ }
+  });
+  // buttons on the "Getting ready" screen that the page carries out: 'connect' (Zoom's panel sign-in), 'retry'
+  ipcRenderer.on('fx-cmd', (_e, what) => {
+    try { window.dispatchEvent(new CustomEvent('fx-cmd', { detail: { what: String(what) } })); } catch (_) { /* next time */ }
   });
 }
 

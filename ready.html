@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>FlexCashCapital CRM</title>
+<style>
+/* "Getting ready": shown over the CRM when the app opens (and if something breaks during the day) until calls can go out.
+   Styled like the CRM: white and light grey, Inter or Segoe UI, the CRM's blue, 12px cards. */
+:root{
+  --app:#f9f9f9; --page:#fff; --line:#e2e2e2; --line-2:#f1f1f1;
+  --ink:#2e2e2e; --ink-hi:#000; --ink-2:#5e5e5e; --ink-3:#767676; --ink-4:#a3a3a3;
+  --accent:#2b6cf0; --accent-hi:#1f5ad4; --green:#16a34a; --green-bg:#e3f7e1; --amber:#b25e09; --amber-bg:#fff4e0;
+  --brand:#1A2E2E;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:14px/20px "Inter","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--app);
+  -webkit-font-smoothing:antialiased;overflow:hidden;user-select:none;cursor:default}
+.drag{position:fixed;inset:0 0 auto 0;height:44px;-webkit-app-region:drag}
+#lights{position:fixed;top:16px;left:16px;display:flex;gap:8px;-webkit-app-region:no-drag;z-index:2}
+#lights button{width:12px;height:12px;border-radius:50%;border:0;padding:0;display:grid;place-items:center;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2)}
+#lights [data-w=close]{background:#ff5f57} #lights [data-w=min]{background:#febc2e} #lights [data-w=max]{background:#28c840}
+#lights svg{width:8px;height:8px;opacity:0;fill:none;stroke:rgba(0,0,0,.55);stroke-width:1.6;stroke-linecap:round}
+#lights:hover svg{opacity:1}
+
+.stage{height:100%;display:grid;place-items:center;padding:56px 24px 40px;transition:opacity .45s ease,transform .55s cubic-bezier(.2,.7,.2,1)}
+body.leave .stage{opacity:0;transform:scale(.985) translateY(-6px)}
+body.leave{background:transparent;transition:background-color .45s ease .1s}
+.col{width:440px;max-width:100%;display:flex;flex-direction:column;align-items:center}
+
+/* the mark: the logo inside a ring that fills as the steps finish, then turns green with a check */
+.mark{position:relative;width:104px;height:104px;margin-bottom:24px}
+.mark svg.ring{position:absolute;inset:0;transform:rotate(-90deg)}
+.ring .track{stroke:var(--line);fill:none;stroke-width:4}
+.ring .fill{stroke:var(--accent);fill:none;stroke-width:4;stroke-linecap:round;transition:stroke-dashoffset .7s cubic-bezier(.3,.8,.3,1),stroke .4s}
+.logo,.done-mark{position:absolute;inset:18px;border-radius:18px;display:grid;place-items:center;transition:opacity .35s,transform .5s cubic-bezier(.3,1.5,.5,1)}
+.logo{background:var(--brand);overflow:hidden}
+.logo img{width:100%;height:100%}
+.done-mark{background:var(--green);opacity:0;transform:scale(.6)}
+.done-mark svg{width:40px;height:40px;fill:none;stroke:#fff;stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round}
+.done-mark path{stroke-dasharray:40;stroke-dashoffset:40;transition:stroke-dashoffset .4s ease .25s}
+.mark .halo{position:absolute;inset:18px;border-radius:22px;border:2px solid var(--green);opacity:0}
+body.done .ring .fill{stroke:var(--green)}
+body.done .logo{opacity:0;transform:scale(.8)}
+body.done .done-mark{opacity:1;transform:scale(1)}
+body.done .done-mark path{stroke-dashoffset:0}
+body.done .halo{animation:halo 1s ease-out .35s}
+@keyframes halo{0%{opacity:.6;transform:scale(1)}100%{opacity:0;transform:scale(1.55)}}
+body.working .logo{animation:breathe 2.4s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(.96)}}
+
+h1{margin:0;font-size:24px;line-height:32px;font-weight:650;letter-spacing:-.017em;color:var(--ink-hi);text-align:center}
+.sub{margin:6px 0 28px;color:var(--ink-3);text-align:center;min-height:20px}
+
+/* the steps */
+.card{width:100%;background:var(--page);border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px -12px rgba(0,0,0,.08);overflow:hidden}
+.row{display:grid;grid-template-columns:20px 1fr auto;gap:12px;align-items:center;padding:14px 16px;border-top:1px solid var(--line-2);transition:background-color .3s}
+.row:first-child{border-top:0}
+.row.off{display:none}
+.row .name{font-weight:550;color:var(--ink);transition:color .3s}
+.row .detail{font-size:13px;line-height:18px;color:var(--ink-3);margin-top:1px}
+.row.wait .name{color:var(--ink-4)} .row.wait .detail{color:var(--ink-4)}
+.row.need,.row.slow{background:var(--amber-bg)}
+.row.need .detail,.row.slow .detail{color:var(--amber)}
+.ico{width:20px;height:20px;position:relative}
+.ico>*{position:absolute;inset:0;transition:opacity .25s,transform .35s cubic-bezier(.3,1.6,.5,1)}
+.i-dot{margin:7px;width:6px;height:6px;border-radius:50%;background:var(--line);inset:auto!important}
+.i-spin{border-radius:50%;border:2px solid #dbe6fb;border-top-color:var(--accent);animation:spin .8s linear infinite;inset:2px!important}
+@keyframes spin{to{transform:rotate(360deg)}}
+.i-ok{border-radius:50%;background:var(--green)}
+.i-ok svg{width:20px;height:20px;fill:none;stroke:#fff;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.i-ok path{stroke-dasharray:14;stroke-dashoffset:14;transition:stroke-dashoffset .3s ease .1s}
+.i-warn{border-radius:50%;background:#f59e0b;color:#fff;font-weight:700;font-size:13px;display:grid;place-items:center}
+.ico>.i-dot,.ico>.i-spin,.ico>.i-ok,.ico>.i-warn{opacity:0;transform:scale(.5)}
+.row.wait .i-dot,.row.work .i-spin,.row.slow .i-spin,.row.ok .i-ok,.row.need .i-warn{opacity:1;transform:scale(1)}
+.row.ok .i-ok path{stroke-dashoffset:0}
+.btn{-webkit-app-region:no-drag;font:inherit;font-size:13px;font-weight:550;height:30px;padding:0 12px;border-radius:8px;border:1px solid transparent;
+  background:var(--accent);color:#fff;cursor:pointer;white-space:nowrap;transition:background-color .15s,transform .1s}
+.btn:hover{background:var(--accent-hi)} .btn:active{transform:scale(.97)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.acts{display:flex;gap:6px}
+
+.foot{margin-top:20px;display:flex;flex-direction:column;align-items:center;gap:10px;min-height:44px}
+.skip{font:inherit;font-size:13px;background:none;border:0;color:var(--ink-3);cursor:pointer;padding:4px 6px;border-radius:6px;opacity:0;pointer-events:none;transition:opacity .4s}
+.skip.show{opacity:1;pointer-events:auto}
+.skip:hover{color:var(--ink);background:var(--line-2)}
+.ver{position:fixed;bottom:14px;left:0;right:0;text-align:center;font-size:12px;color:var(--ink-4)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="working">
+<div class="drag"></div>
+<div id="lights">
+  <button type="button" data-w="close" tabindex="-1" aria-label="Close"><svg viewBox="0 0 8 8"><path d="M1.6 1.6l4.8 4.8M6.4 1.6L1.6 6.4"/></svg></button>
+  <button type="button" data-w="min" tabindex="-1" aria-label="Minimize"><svg viewBox="0 0 8 8"><path d="M1.2 4h5.6"/></svg></button>
+  <button type="button" data-w="max" tabindex="-1" aria-label="Full size"><svg viewBox="0 0 8 8"><path d="M2.2 5.8V2.2h3.6M5.8 2.2v3.6H2.2"/></svg></button>
+</div>
+<main class="stage">
+  <div class="col">
+    <div class="mark" aria-hidden="true">
+      <svg class="ring" viewBox="0 0 104 104"><circle class="track" cx="52" cy="52" r="49"/><circle class="fill" id="fill" cx="52" cy="52" r="49"/></svg>
+      <div class="halo"></div>
+      <div class="logo"><img src="assets/logo.svg" alt=""></div>
+      <div class="done-mark"><svg viewBox="0 0 40 40"><path d="M10.5 20.5l6.5 6.5L29.5 14"/></svg></div>
+    </div>
+    <h1 id="title">Getting everything ready</h1>
+    <div class="sub" id="sub">This takes a few seconds.</div>
+    <div class="card" id="steps" role="list" aria-live="polite"></div>
+    <div class="foot"><button type="button" class="skip" id="skip">Continue anyway</button></div>
+  </div>
+</main>
+<div class="ver" id="ver"></div>
+<script>
+'use strict';
+const R = 49, LEN = 2 * Math.PI * R;
+const fill = document.getElementById('fill');
+fill.style.strokeDasharray = LEN; fill.style.strokeDashoffset = LEN;
+const rows = {};
+const OK = '<svg viewBox="0 0 20 20"><path d="M6 10.4l2.7 2.7L14.2 7.6"/></svg>';
+function row(id) {
+  if (rows[id]) return rows[id];
+  const r = document.createElement('div');
+  r.className = 'row wait'; r.setAttribute('role', 'listitem');
+  r.innerHTML = '<div class="ico"><i class="i-dot"></i><i class="i-spin"></i><i class="i-ok">' + OK + '</i><i class="i-warn">!</i></div>' +
+    '<div><div class="name"></div><div class="detail"></div></div><div class="acts"></div>';
+  document.getElementById('steps').appendChild(r);
+  return (rows[id] = r);
+}
+function hello(name) {
+  const h = new Date().getHours();
+  return (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening') + (name ? ', ' + name : '');
+}
+let doneShown = false, shownAt = Date.now();
+function paint(s) {
+  if (s.version) document.getElementById('ver').textContent = 'FlexCashCapital CRM ' + s.version;
+  for (const x of s.steps) {
+    const r = row(x.id);
+    r.className = 'row ' + x.state;
+    r.querySelector('.name').textContent = x.label;
+    const d = r.querySelector('.detail');
+    if (d.textContent !== x.detail) d.textContent = x.detail;
+    const acts = r.querySelector('.acts');
+    const want = (x.actions || []).map((a) => a.id + ':' + a.label).join('|');
+    if (acts.dataset.k !== want) {
+      acts.dataset.k = want; acts.textContent = '';
+      for (const a of x.actions || []) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'btn'; b.textContent = a.label;
+        b.addEventListener('click', () => window.fxReady.act(a.id));
+        acts.appendChild(b);
+      }
+    }
+  }
+  fill.style.strokeDashoffset = LEN * (1 - Math.max(0.04, s.progress || 0));
+  const first = (s.name || '').split(' ')[0];
+  if (s.done) {
+    if (!doneShown) {
+      doneShown = true;
+      document.body.classList.remove('working'); document.body.classList.add('done');
+      document.getElementById('title').textContent = s.mode === 'recover' ? "You're back on track" : s.phone === false ? "You're all set" : "You're ready to call";
+      document.getElementById('sub').textContent = s.mode === 'recover' ? 'Calls can go out again.' : 'Have a great day' + (first ? ', ' + first : '') + '.';
+      document.getElementById('skip').classList.remove('show');
+    }
+    return;
+  }
+  doneShown = false;
+  document.body.classList.remove('done'); document.body.classList.add('working');
+  const needs = (s.needs || []).length > 0;
+  const netOnly = needs && s.needs.every((id) => id === 'net');   // nothing to press: it waits for the internet
+  document.getElementById('title').textContent = netOnly ? 'Waiting for the internet' : s.mode === 'recover' ? 'Getting things back on track' : needs ? 'One thing first' : 'Getting everything ready';
+  document.getElementById('sub').textContent = netOnly ? "Everything carries on by itself once it's back." : s.mode === 'recover' ? 'Calls need this before they can go out.' : needs ? 'Do the step marked below and this carries on by itself.' : hello(first) + '. This takes a few seconds.';
+  document.getElementById('skip').classList.toggle('show', needs || Date.now() - shownAt > 20000);
+}
+window.fxReady.on((what, s) => {
+  if (what === 'state') paint(s);
+  else if (what === 'leave') document.body.classList.add('leave');
+  else if (what === 'reset') { document.body.classList.remove('leave', 'done'); doneShown = false; shownAt = Date.now(); }
+});
+document.getElementById('skip').addEventListener('click', () => window.fxReady.act('continue'));
+document.getElementById('lights').addEventListener('click', (e) => { const b = e.target.closest('button[data-w]'); if (b) window.fxReady.win(b.dataset.w); });
+document.getElementById('lights').addEventListener('contextmenu', (e) => { e.preventDefault(); window.fxReady.win('menu'); });
+</script>
+</body>
+</html>
