@@ -9,7 +9,13 @@ const PANEL = /^https:\/\/applications\.zoom\.us\/integration\/phone\//;
 const zoomOrigin = (o) => { try { return /(^|\.)zoom\.us$/.test(new URL(o).hostname); } catch (_) { return false; } };
 
 if (location.origin === CRM_ORIGIN && window.top === window) {
-  try { contextBridge.exposeInMainWorld('flexcashDesktop', { app: true }); } catch (_) { /* already there */ }
+  try {
+    contextBridge.exposeInMainWorld('flexcashDesktop', {
+      app: true,
+      focus: () => ipcRenderer.send('fx-focus'),   // a notification was clicked: bring the app to the front
+      attention: () => ipcRenderer.send('fx-attention'),   // something new while the app is behind: the taskbar icon flashes
+    });
+  } catch (_) { /* already there */ }
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (zoomOrigin(e.origin) && d && typeof d.type === 'string' && d.type.indexOf('zp-call-') === 0) ipcRenderer.send('fx-call', d.type);

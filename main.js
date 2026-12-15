@@ -49,7 +49,7 @@ function createWindow() {
     ['maximize', 'unmaximize', 'restore', 'focus', 'blur'].forEach((ev) => win.on(ev, frameState));
   }
   win.once('ready-to-show', () => { win.show(); if (settings.maximized !== false) win.maximize(); });
-  win.on('focus', () => { focusedAt = Date.now(); });
+  win.on('focus', () => { focusedAt = Date.now(); win.flashFrame(false); });
   win.on('blur', () => { focusedAt = Date.now(); });
   win.on('close', () => {
     settings.maximized = win.isMaximized();
@@ -68,6 +68,7 @@ const windowPrefs = () => ({
   contextIsolation: true, sandbox: true, nodeIntegration: false,
   nodeIntegrationInSubFrames: true,   // so preload.js also runs inside Zoom's panel, like the extension did
   spellcheck: true,
+  plugins: true,   // PDFs (documents, statements, attachments) open in the app's own viewer instead of downloading
 });
 
 // Every page and popup of the app gets the same rules
@@ -294,6 +295,8 @@ ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons
   else if (what === 'min') w.minimize();
   else if (what === 'max') { if (w.isMaximized()) w.unmaximize(); else w.maximize(); }
 });
+ipcMain.on('fx-attention', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
+ipcMain.on('fx-focus', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });   // a notification was clicked
 ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || undefined }); });
 
 // ------------------------------------------------------------------ menu (press Alt to see it)
