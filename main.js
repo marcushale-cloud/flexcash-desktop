@@ -120,7 +120,7 @@ function permissions() {
 // taskbar, tray, search, Zoom starting in the morning, or the app's "Open Zoom"), Zoom shows as normal at the first
 // click. The rules are in zoompolicy.js, with tests in test/zoompolicy.test.js.
 const zoom = (() => {
-  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {} };
+  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {}, restoreAll() {} };
   if (process.platform !== 'win32') return off;
   let k;
   try { k = require('koffi'); } catch (err) { console.error('koffi', err); return off; }
@@ -217,6 +217,21 @@ const zoom = (() => {
       }
     }
   }
+  // Every window the app hid is put back as it was when the app closes (otherwise a see-through Zoom window would stay
+  // see-through until Zoom restarts), and on start any window a previous run left hidden is repaired.
+  function restoreAll() { for (const h of Array.from(ghosted.keys())) { try { unghost(h); } catch (_) { /* gone */ } } }
+  function repair() {
+    let list = [];
+    try { list = zoomWindows(); } catch (_) { return; }
+    for (const h of list) {
+      try {
+        const ex = Number(api.GetWindowLongPtrW(h, GWL_EXSTYLE));
+        if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_TOOLWINDOW) && (ex & WS_EX_LAYERED)) api.SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED));
+        const r = {}; api.GetWindowRect(h, r);
+        if (r.left <= -20000) api.SetWindowPos(h, 0, 120, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      } catch (_) { /* next */ }
+    }
+  }
   function refocus() {
     const now = Date.now();
     if (!win || win.isDestroyed() || now - refocusedAt < 400) return;
@@ -271,8 +286,15 @@ const zoom = (() => {
   return {
     ready: true,
     callActivity(type) { policy.call(type, Date.now()); },
-    // Zoom is kept running all day: started with the app, and again within 2 minutes if it was quit
-    start() { setInterval(tick, 15); ensureRunning(false); setInterval(() => ensureRunning(false), 120000); },
+    // Zoom is kept running all day: started with the app (checked again at 10 and 30 seconds, in case Zoom was still
+    // closing when the app opened), and again within 2 minutes if it was quit
+    start() {
+      repair();
+      setInterval(tick, 15);
+      ensureRunning(false); setTimeout(() => ensureRunning(false), 10000); setTimeout(() => ensureRunning(false), 30000);
+      setInterval(() => ensureRunning(false), 120000);
+    },
+    restoreAll,
     ensureRunning,
     open() {   // the app's "Open Zoom": shows Zoom's window as normal (to sign in, check settings...)
       policy.open(Date.now());
@@ -375,4 +397,5 @@ if (!app.requestSingleInstanceLock()) {
     setupUpdates();
   });
   app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => { try { zoom.restoreAll(); } catch (_) { /* closing anyway */ } });   // Zoom's windows back as they were
 }
