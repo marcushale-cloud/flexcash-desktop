@@ -22,7 +22,9 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
     if (zoomOrigin(e.origin) && d && typeof d.type === 'string' && d.type.indexOf('zp-call-') === 0) ipcRenderer.send('fx-call', d.type);
   });
   // the app started the Zoom app, or the computer woke up: the CRM starts its Zoom panel again while nobody is on a call
-  ipcRenderer.on('fx-zoom', (_e, what) => { try { window.dispatchEvent(new Event(what === 'started' ? 'fx-zoom-started' : 'fx-resumed')); } catch (_) { /* next time */ } });
+  ipcRenderer.on('fx-zoom', (_e, what, at) => {
+    try { window.dispatchEvent(new CustomEvent(what === 'started' ? 'fx-zoom-started' : 'fx-resumed', { detail: { at: Number(at) || Date.now() } })); } catch (_) { /* next time */ }
+  });
 }
 
 if (PANEL.test(location.href) && window.top !== window) {

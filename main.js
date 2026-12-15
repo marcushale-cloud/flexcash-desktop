@@ -59,6 +59,12 @@ function createWindow() {
   win.on('closed', () => { win = null; });
   win.loadURL(CRM);
   // No connection when the app opened: try again every 10 seconds instead of leaving a blank window
+  // The CRM page (re)loaded: if Zoom started in the last few minutes, the page is told again with the time it started.
+  // In the morning the app starts Zoom before the page has loaded; Zoom's panel in the page then needs one restart
+  // once Zoom is up, or the first call doesn't go out.
+  win.webContents.on('did-finish-load', () => setTimeout(() => {
+    if (zoomStartedAt && Date.now() - zoomStartedAt < 180000 && win && !win.isDestroyed()) win.webContents.send('fx-zoom', 'started', zoomStartedAt);
+  }, 1500));
   win.webContents.on('did-fail-load', (_e, code, _d, url, isMain) => {
     if (isMain && code !== -3) setTimeout(() => { if (win && !win.isDestroyed()) win.loadURL(url || CRM); }, 10000);
   });
@@ -186,7 +192,8 @@ const zoom = (() => {
   //  - "away": moved far off the screen while hidden, and put back where it was when it is shown on purpose.
   const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
   const policy = require('./zoompolicy').createPolicy();   // when to keep it out of sight (see zoompolicy.js)
-  let refocusedAt = 0;
+  let refocusedAt = 0, hadZoom = false;
+  const appStartedAt = Date.now();
   const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
   function ghost(h) {
     if (ghosted.has(h)) return;
@@ -250,6 +257,9 @@ const zoom = (() => {
     try { fg = api.GetForegroundWindow(); policy.foreground(exeOf(fg)); } catch (_) { /* next time */ }
     for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
     const wins = list.map((h) => ({ h, shown: !!api.IsWindowVisible(h) && !api.IsIconic(h), fg: h === fg }));
+    // Zoom has just started (its windows appeared): the CRM's Zoom panel is started again once Zoom is up
+    if (list.length && !hadZoom && now - appStartedAt > 3000 && now - zoomStartedAt > 30000) { policy.started(now); tellPage('started'); }
+    hadZoom = list.length > 0;
     for (const a of policy.tick(now, wins)) {
       try {
         if (a.do === 'ghost') ghost(a.h);
@@ -309,7 +319,11 @@ const zoom = (() => {
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
 // places the call again by itself once Zoom is up, so the click still ends in a call.
 let zoomCheckedAt = 0;
-function tellPage(what) { if (win && !win.isDestroyed()) win.webContents.send('fx-zoom', what); }
+let zoomStartedAt = 0;   // when Zoom was last seen starting (by the app, or by hand)
+function tellPage(what) {
+  if (what === 'started') zoomStartedAt = Date.now();
+  if (win && !win.isDestroyed()) win.webContents.send('fx-zoom', what, what === 'started' ? zoomStartedAt : 0);
+}
 // The computer woke up or was unlocked: Zoom's panel in the CRM is started again (it loses its connection in sleep)
 app.whenReady().then(() => { try { powerMonitor.on('resume', () => setTimeout(() => tellPage('resumed'), 8000)); powerMonitor.on('unlock-screen', () => tellPage('resumed')); } catch (_) { /* older Windows */ } });
 ipcMain.on('fx-call', (_e, type) => {
