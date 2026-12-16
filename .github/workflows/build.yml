@@ -24,13 +24,14 @@ jobs:
         run: |
           v="v$(node -p "require('./package.json').version")"
           if git ls-remote --exit-code --tags origin "$v" >/dev/null; then echo "$v already tagged"; else git tag "$v" && git push origin "$v"; fi
-      # The release is made first, once: the installer and its update files then upload into it side by side (two uploads
-      # each trying to create it at the same moment failed one build)
-      - name: Create the release
+      # The release is made first, once, as a hidden draft: the installer and its update files then upload into it side by
+      # side (two uploads each trying to create it at the same moment failed one build). Nobody sees a draft: the download
+      # link and the apps' updates keep using the last full release until the step at the end publishes this one.
+      - name: Create the release (a draft)
         shell: bash
         run: |
           v="v$(node -p "require('./package.json').version")"
-          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --title "$v" --notes "FlexCashCapital CRM $v"
+          gh release view "$v" >/dev/null 2>&1 || gh release create "$v" --draft --title "$v" --notes "FlexCashCapital CRM $v"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # On failure the end of the build's output is shown as an annotation (readable without signing in to GitHub)
@@ -42,5 +43,19 @@ jobs:
             echo "::error title=Build failed::$(tail -n 40 build.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
             exit 1
           }
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Published only once the installer and the update file are really in it, so the download link never finds an
+      # empty release
+      - name: Publish the release
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          gh release view "$v" --json assets -q '.assets[] | .name + " " + (.size|tostring)'
+          exe="$(gh release view "$v" --json assets -q '.assets[] | select(.name == "FlexCashCapital-CRM-Setup.exe" and .size > 1000000) | .name')"
+          yml="$(gh release view "$v" --json assets -q '.assets[] | select(.name == "latest.yml" and .size > 50) | .name')"
+          [ -n "$exe" ] || { echo "::error::the installer isn't in $v"; exit 1; }
+          [ -n "$yml" ] || { echo "::error::latest.yml isn't in $v"; exit 1; }
+          gh release edit "$v" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
