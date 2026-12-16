@@ -19,7 +19,7 @@ function createReady() {
   function raw(now) {
     const s = {};
     // 1. internet and the CRM's server
-    if (f.online === false) s.net = { state: 'need', detail: "No internet. Check the Wi-Fi or the cable. This carries on by itself once it's back." };
+    if (f.online === false) s.net = { state: 'need', detail: "Check the Wi-Fi or the cable. This carries on by itself once it's back." };
     else if (f.server === true) s.net = { state: 'ok', detail: 'Connected' };
     else s.net = { state: 'work', detail: f.server === false ? 'Reaching FlexCashCapital...' : 'Checking the connection',
       slow: "Can't reach FlexCashCapital yet. Trying again every few seconds." };

@@ -415,7 +415,7 @@ function overlayShow() {
   clearTimeout(leaveTimer); leaveTimer = null; clearInterval(fadeTimer); fadeTimer = null;
   if (!overlay || overlay.isDestroyed()) {
     overlay = new BrowserWindow({ parent: win, frame: false, show: false, resizable: false, movable: false, minimizable: false, maximizable: false,
-      fullscreenable: false, skipTaskbar: true, hasShadow: false, backgroundColor: '#f9f9f9', title: 'FlexCashCapital CRM',
+      fullscreenable: false, skipTaskbar: true, hasShadow: false, backgroundColor: '#fafafa', title: 'FlexCashCapital CRM',
       icon: path.join(__dirname, 'assets', 'icon.png'),
       webPreferences: { preload: path.join(__dirname, 'ready-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
     overlay.setMenu(null);
@@ -442,16 +442,19 @@ function overlayHide(why) {
   if (!overlay || overlay.isDestroyed() || !overlayOn || leaveTimer) return;
   rlog('screen hidden: ' + (why || ''));
   overlay.webContents.send('ready-leave');
-  // fades out (the CRM shows through as it goes), then hides
+  // the screen zooms away by itself first, then the window fades (the CRM shows through as it goes) and hides
   let o = 1;
   clearInterval(fadeTimer);
-  fadeTimer = setInterval(() => { o -= 0.12; try { if (overlay && !overlay.isDestroyed()) overlay.setOpacity(Math.max(0, o)); } catch (_) { /* hidden below */ } if (o <= 0) { clearInterval(fadeTimer); fadeTimer = null; } }, 30);
+  setTimeout(() => {
+    if (!leaveTimer) return;
+    fadeTimer = setInterval(() => { o -= 0.1; try { if (overlay && !overlay.isDestroyed()) overlay.setOpacity(Math.max(0, o)); } catch (_) { /* hidden below */ } if (o <= 0) { clearInterval(fadeTimer); fadeTimer = null; } }, 30);
+  }, 180);
   leaveTimer = setTimeout(() => {
     leaveTimer = null; clearInterval(fadeTimer); fadeTimer = null;
     if (overlay && !overlay.isDestroyed()) overlay.hide();
     overlayOn = false;
     if (win && !win.isDestroyed()) { win.focus(); win.webContents.focus(); }
-  }, 420);
+  }, 540);
 }
 function startEpisode(kind, then) {
   episode = kind; episodeDoneAt = 0; connecting = 0;
