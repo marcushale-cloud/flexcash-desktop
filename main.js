@@ -14,6 +14,15 @@ const zoomHost = (h) => /(^|\.)zoom\.(us|com)$/i.test(h);
 function inApp(u) {   // pages that open inside the app: the CRM, and Zoom's own (its panel and its sign-in)
   try { const x = new URL(u); return x.protocol === 'https:' && (x.host === CRM_HOST || zoomHost(x.hostname)); } catch (_) { return false; }
 }
+// A file's name for its viewer window: from ?name= in the link, or from the file's own download name (seen as it arrives)
+const FILE_NAMES = new Map();
+function fileName(u) {
+  try {
+    const x = new URL(u);
+    if (x.host !== CRM_HOST || !/\/(att|file)\b/.test(x.pathname)) return '';
+    return (x.searchParams.get('name') || FILE_NAMES.get(u) || 'File').slice(0, 120);
+  } catch (_) { return ''; }
+}
 function openOutside(u) {   // everything else goes to the computer's own browser, mail or phone app
   if (/^(https?|mailto|tel|zoomphonecall|zoomtel|zoommtg|callto|sms):/i.test(u)) shell.openExternal(u).catch(() => {});
 }
@@ -100,14 +109,26 @@ const windowPrefs = () => ({
 app.on('web-contents-created', (_e, wc) => {
   wc.setWindowOpenHandler(({ url }) => {
     if (url === 'about:blank' || inApp(url)) {
-      return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: path.join(__dirname, 'assets', 'icon.png'), webPreferences: windowPrefs() } };
+      // a file (a PDF or picture from an email or the documents) opens in a viewer window named after the file
+      const file = fileName(url);
+      return { action: 'allow', overrideBrowserWindowOptions: Object.assign({ autoHideMenuBar: true, icon: path.join(__dirname, 'assets', 'icon.png'), webPreferences: windowPrefs() },
+        file ? { title: file, width: 1100, height: 860, backgroundColor: '#525659' } : {}) };
     }
     openOutside(url);
     return { action: 'deny' };
   });
+  wc.on('did-create-window', (child, d) => {
+    const file = fileName((d && d.url) || '');
+    if (!file) return;
+    child.setTitle(file);
+    child.on('page-title-updated', (e) => { e.preventDefault(); child.setTitle(FILE_NAMES.get(child.webContents.getURL()) || file); });
+  });
   wc.on('will-frame-navigate', (details) => {
     const u = details.url || '';
     if (/^(about|data|blob|javascript):/i.test(u)) return;
+    // Chrome's own PDF viewer (inside the app's viewer window) runs from its built-in pages
+    // (web pages can't open these themselves, so letting them through opens nothing new)
+    if (/^(chrome-extension|chrome|chrome-untrusted):/i.test(u)) return;
     if (/^https?:/i.test(u)) {
       if (details.isMainFrame && !inApp(u)) { details.preventDefault(); openOutside(u); }
       return;
@@ -131,6 +152,14 @@ app.on('web-contents-created', (_e, wc) => {
   });
 });
 
+function fileNames() {   // remembers each file's name from its download header, for the viewer window's title
+  session.defaultSession.webRequest.onHeadersReceived({ urls: [CRM + 'api/*'] }, (d, cb) => {
+    const cd = d.responseHeaders && (d.responseHeaders['content-disposition'] || d.responseHeaders['Content-Disposition']);
+    const m = cd && /filename\*=UTF-8''([^;]+)/i.exec(String(cd[0] || cd));
+    if (m) { try { FILE_NAMES.set(d.url, decodeURIComponent(m[1]).slice(0, 120)); } catch (_) { /* name stays */ } if (FILE_NAMES.size > 200) FILE_NAMES.delete(FILE_NAMES.keys().next().value); }
+    cb({ responseHeaders: d.responseHeaders });
+  });
+}
 function permissions() {
   const allowed = new Set(['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen']);
   const ses = session.defaultSession;
@@ -643,7 +672,7 @@ if (!app.requestSingleInstanceLock()) {
       app.setLoginItemSettings({ openAtLogin: true });
       settings.autoStartSet = true; save();
     }
-    permissions();
+    permissions(); fileNames();
     createWindow();
     buildMenu();
     zoom.start();
