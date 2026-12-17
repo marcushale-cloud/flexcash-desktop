@@ -329,6 +329,8 @@ const zoom = (() => {
       return r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
     } catch (_) { return false; }
   }
+  // NOTE (tested live 17 Dec 2026): Zoom ignores these shortcuts for calls placed from the CRM's Zoom panel, so key() is
+  // not used. The CRM asks Zoom's webhook instead when the panel loses track of a call. Kept for reference only.
   // ---- Zoom's own keyboard shortcuts, pressed in the Zoom app itself: Ctrl+Shift+E ends the current call,
   // Ctrl+Shift+A answers, Ctrl+Shift+D declines. The CRM's Zoom panel sometimes loses track of a call (it shows its
   // keypad while the call goes on in the Zoom app), so its red button can't end it; the Zoom app always can. Zoom is
@@ -666,8 +668,6 @@ ipcMain.on('fx-status', (e, s) => {
 });
 ipcMain.handle('fx-zoom-status', () => zoom.status());
 ipcMain.on('fx-open-zoom', () => zoom.open());
-// the CRM page asks: end, answer or decline the call in the Zoom app itself (when Zoom's panel lost track of it)
-ipcMain.handle('fx-zoom-key', (e, kind) => (win && !win.isDestroyed() && e.sender === win.webContents ? zoom.key(String(kind || '')) : { ok: false, how: 'not the CRM window' }));
 
 // A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
@@ -719,7 +719,6 @@ function buildMenu() {
     { label: 'Zoom', submenu: [
       { label: 'Open Zoom', accelerator: 'CmdOrCtrl+Shift+Z', enabled: zoom.ready, click: () => zoom.open() },
       { label: 'Start Zoom if it is closed', enabled: zoom.ready, click: () => zoom.ensureRunning(false) },
-      { label: 'Hang up the call in Zoom', enabled: zoom.ready, click: () => zoom.key('end') },
       { label: 'Check everything again', click: () => { if (!episode) startEpisode('recover'); } },
       { label: 'Status', click: () => {
         const v = ready.view(Date.now());

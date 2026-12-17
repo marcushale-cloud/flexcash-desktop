@@ -19,8 +19,6 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
       status: (s) => { try { ipcRenderer.send('fx-status', JSON.parse(JSON.stringify(s || {}))); } catch (_) { /* next time */ } },
       zoomStatus: () => ipcRenderer.invoke('fx-zoom-status'),   // { installed, running, signedIn } (true, false or null)
       openZoom: () => ipcRenderer.send('fx-open-zoom'),
-      // Zoom's own shortcut pressed in the Zoom app: 'end' (Ctrl+Shift+E), 'accept' (Ctrl+Shift+A), 'decline' (Ctrl+Shift+D)
-      zoomKey: (kind) => ipcRenderer.invoke('fx-zoom-key', String(kind || '')),
     });
   } catch (_) { /* already there */ }
   window.addEventListener('message', (e) => {
