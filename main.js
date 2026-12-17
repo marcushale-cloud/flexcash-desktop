@@ -296,16 +296,17 @@ const zoom = (() => {
   }
   // Zoom takes the focus when a call starts, even though its window is kept out of sight. The focus goes straight back
   // to whatever had it before: the CRM, or another program you were in (a video on another screen, something you were
-  // typing in). Windows only lets a program hand the focus over right after a key press, so a lone Alt press (which
-  // does nothing by itself) comes first; otherwise Windows refuses and flashes the taskbar instead, which shows the
-  // taskbar over a full-screen video.
+  // typing in). Windows only lets a program hand the focus over right after a key press, so a press of a key no
+  // keyboard has (0xE8, unassigned: no program reacts to it) comes first; otherwise Windows refuses and flashes the
+  // taskbar instead, which shows the taskbar over a full-screen video. Not Alt: a lone Alt reaching the program that
+  // gets the focus back opens its menu keys (Notepad's key tips, Chrome's menu button), and the next key goes there.
   let lastOtherFg = 0, lastFgSeen = 0;   // the last window with the focus that wasn't Zoom's; the last one logged
   function giveBack(target) {
     const h = target && api.IsWindow(target) ? target : crmHandle();
     if (!h) return;
     for (let i = 0; i < 3; i++) {
       if (api.GetForegroundWindow() === h) break;
-      api.keybd_event(VK_MENU, 0, 0, 0); api.keybd_event(VK_MENU, 0, KEYUP, 0);
+      api.keybd_event(VK_NOKEY, 0, 0, 0); api.keybd_event(VK_NOKEY, 0, KEYUP, 0);
       api.SetForegroundWindow(h);
     }
     if (h === crmHandle() && win && !win.isDestroyed()) win.focus();
@@ -341,7 +342,7 @@ const zoom = (() => {
   // keypad while the call goes on in the Zoom app), so its red button can't end it; the Zoom app always can. Zoom is
   // brought forward for a moment while see-through (nothing shows), the keys are pressed, and the CRM gets the focus
   // back. Zoom's window is left exactly as it was (hidden stays hidden), and the window rules skip that moment.
-  const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, KEYUP = 2, SW_HIDE = 0, SW_SHOWNA = 8;
+  const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_NOKEY = 0xE8, KEYUP = 2, SW_HIDE = 0, SW_SHOWNA = 8;
   const LETTER = { end: 0x45, accept: 0x41, decline: 0x44 };
   let pressing = 0;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -362,7 +363,7 @@ const zoom = (() => {
     try {
       if (!shown) { ghost(target); api.ShowWindow(target, SW_SHOWNA); }   // see-through first, so showing it shows nothing
       for (let i = 0; i < 4 && !ok; i++) {
-        if (i) { api.keybd_event(VK_MENU, 0, 0, 0); api.keybd_event(VK_MENU, 0, KEYUP, 0); }   // Windows lets a program bring another forward right after a key press
+        if (i) { api.keybd_event(VK_NOKEY, 0, 0, 0); api.keybd_event(VK_NOKEY, 0, KEYUP, 0); }   // Windows lets a program bring another forward right after a key press
         api.SetForegroundWindow(target);
         await pause(70);
         ok = exeOf(api.GetForegroundWindow()) === 'zoom.exe';
