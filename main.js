@@ -174,7 +174,7 @@ function permissions() {
 // taskbar, tray, search, Zoom starting in the morning, or the app's "Open Zoom"), Zoom shows as normal at the first
 // click. The rules are in zoompolicy.js, with tests in test/zoompolicy.test.js.
 const zoom = (() => {
-  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {}, restoreAll() {}, status: () => ({ installed: null, running: null, signedIn: null }), describe: () => 'Zoom is only handled on Windows.' };
+  const off = { ready: false, callActivity() {}, open() {}, start() {}, ensureRunning() {}, restoreAll() {}, key: async () => ({ ok: false, how: 'only on Windows' }), fullscreenInFront: () => false, status: () => ({ installed: null, running: null, signedIn: null }), describe: () => 'Zoom is only handled on Windows.' };
   if (process.platform !== 'win32') return off;
   let k;
   try { k = require('koffi'); } catch (err) { console.error('koffi', err); return off; }
@@ -182,6 +182,7 @@ const zoom = (() => {
   try {
     const u = k.load('user32.dll'), kn = k.load('kernel32.dll');
     k.struct('RECT', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
+    k.struct('MONITORINFO', { cbSize: 'uint32_t', rcMonitor: 'RECT', rcWork: 'RECT', dwFlags: 'uint32_t' });
     api = {
       FindWindowExW: u.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)'),
       IsWindowVisible: u.func('int __stdcall IsWindowVisible(intptr_t h)'),
@@ -200,6 +201,10 @@ const zoom = (() => {
       OpenProcess: kn.func('intptr_t __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)'),
       QueryFullProcessImageNameW: kn.func('int __stdcall QueryFullProcessImageNameW(intptr_t h, uint32_t flags, void *buf, _Inout_ uint32_t *size)'),
       CloseHandle: kn.func('int __stdcall CloseHandle(intptr_t h)'),
+      keybd_event: u.func('void __stdcall keybd_event(uint8_t vk, uint8_t scan, uint32_t flags, uintptr_t extra)'),
+      IsWindow: u.func('int __stdcall IsWindow(intptr_t h)'),
+      MonitorFromWindow: u.func('intptr_t __stdcall MonitorFromWindow(intptr_t h, uint32_t flags)'),
+      GetMonitorInfoW: u.func('int __stdcall GetMonitorInfoW(intptr_t m, _Inout_ MONITORINFO *mi)'),
     };
   } catch (err) { console.error('zoom api', err); return off; }
 
@@ -240,7 +245,8 @@ const zoom = (() => {
   //    itself: on those, changing the see-through setting breaks Zoom's drawing and leaves a blank box.
   //  - "away": moved far off the screen while hidden, and put back where it was when it is shown on purpose.
   const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
-  const policy = require('./zoompolicy').createPolicy();   // when to keep it out of sight (see zoompolicy.js)
+  const policy = require('./zoompolicy').createPolicy();
+  const { SHELL } = require('./zoompolicy');   // when to keep it out of sight (see zoompolicy.js)
   let refocusedAt = 0, hadZoom = false;
   const appStartedAt = Date.now();
   const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
@@ -288,22 +294,104 @@ const zoom = (() => {
       } catch (_) { /* next */ }
     }
   }
+  // Zoom takes the focus when a call starts, even though its window is kept out of sight. The focus goes straight back
+  // to whatever had it before: the CRM, or another program you were in (a video on another screen, something you were
+  // typing in). Windows only lets a program hand the focus over right after a key press, so a lone Alt press (which
+  // does nothing by itself) comes first; otherwise Windows refuses and flashes the taskbar instead, which shows the
+  // taskbar over a full-screen video.
+  let lastOtherFg = 0;   // the last window with the focus that wasn't Zoom's
+  function giveBack(target) {
+    const h = target && api.IsWindow(target) ? target : crmHandle();
+    if (!h) return;
+    for (let i = 0; i < 3; i++) {
+      if (api.GetForegroundWindow() === h) break;
+      api.keybd_event(VK_MENU, 0, 0, 0); api.keybd_event(VK_MENU, 0, KEYUP, 0);
+      api.SetForegroundWindow(h);
+    }
+    if (h === crmHandle() && win && !win.isDestroyed()) win.focus();
+  }
   function refocus() {
     const now = Date.now();
     if (!win || win.isDestroyed() || now - refocusedAt < 400) return;
-    if (!win.isFocused() && now - focusedAt > 3000) return;   // you were in another program: leave your focus where it is
     refocusedAt = now;
-    setTimeout(() => {
-      if (!win || win.isDestroyed()) return;
-      try { api.SetForegroundWindow(Number(win.getNativeWindowHandle().readBigUInt64LE(0))); } catch (_) { /* below */ }
-      win.focus();
-    }, 60);
+    const target = lastOtherFg;
+    setTimeout(() => { try { const f = api.GetForegroundWindow(); if (exeOf(f) === 'zoom.exe' && ghosted.has(f)) giveBack(target); } catch (_) { /* next time */ } }, 60);
+  }
+  // A full-screen program in front (a video, a game, a presentation): the app doesn't flash its taskbar icon then
+  function fullscreenInFront() {
+    try {
+      const fg = api.GetForegroundWindow();
+      if (!fg || fg === crmHandle()) return false;
+      const r = {}; api.GetWindowRect(fg, r);
+      const mi = { cbSize: 72, rcMonitor: {}, rcWork: {}, dwFlags: 0 };
+      if (!api.GetMonitorInfoW(api.MonitorFromWindow(fg, 2), mi)) return false;
+      const m = mi.rcMonitor;
+      return r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+    } catch (_) { return false; }
+  }
+  // ---- Zoom's own keyboard shortcuts, pressed in the Zoom app itself: Ctrl+Shift+E ends the current call,
+  // Ctrl+Shift+A answers, Ctrl+Shift+D declines. The CRM's Zoom panel sometimes loses track of a call (it shows its
+  // keypad while the call goes on in the Zoom app), so its red button can't end it; the Zoom app always can. Zoom is
+  // brought forward for a moment while see-through (nothing shows), the keys are pressed, and the CRM gets the focus
+  // back. Zoom's window is left exactly as it was (hidden stays hidden), and the window rules skip that moment.
+  const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, KEYUP = 2, SW_HIDE = 0, SW_SHOWNA = 8;
+  const LETTER = { end: 0x45, accept: 0x41, decline: 0x44 };
+  let pressing = 0;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const crmHandle = () => { try { return Number(win.getNativeWindowHandle().readBigUInt64LE(0)); } catch (_) { return 0; } };
+  async function key(kind) {
+    const letter = LETTER[kind];
+    if (!letter) return { ok: false, how: 'unknown key' };
+    if (pressing && Date.now() - pressing < 4000) return { ok: false, how: 'busy' };
+    let list = [];
+    try { list = zoomWindows(); } catch (_) { /* below */ }
+    const target = list.find((h) => api.IsWindowVisible(h)) || list[0] || findClass('ZPPTMainFrmWndClassEx');
+    if (!target) return { ok: false, how: 'Zoom has no window (not running?)' };
+    pressing = Date.now();
+    const before = api.GetForegroundWindow();
+    const back = before && exeOf(before) !== 'zoom.exe' ? before : lastOtherFg;
+    const shown = !!api.IsWindowVisible(target), mine = ghosted.has(target);
+    let ok = false, how = '';
+    try {
+      if (!shown) { ghost(target); api.ShowWindow(target, SW_SHOWNA); }   // see-through first, so showing it shows nothing
+      for (let i = 0; i < 4 && !ok; i++) {
+        if (i) { api.keybd_event(VK_MENU, 0, 0, 0); api.keybd_event(VK_MENU, 0, KEYUP, 0); }   // Windows lets a program bring another forward right after a key press
+        api.SetForegroundWindow(target);
+        await pause(70);
+        ok = exeOf(api.GetForegroundWindow()) === 'zoom.exe';
+      }
+      if (!ok) how = 'Zoom would not come forward';
+      else {
+        api.keybd_event(VK_CONTROL, 0, 0, 0); api.keybd_event(VK_SHIFT, 0, 0, 0);
+        api.keybd_event(letter, 0, 0, 0); api.keybd_event(letter, 0, KEYUP, 0);
+        api.keybd_event(VK_SHIFT, 0, KEYUP, 0); api.keybd_event(VK_CONTROL, 0, KEYUP, 0);
+        how = 'pressed in ' + classOf(api.GetForegroundWindow()) + (shown ? '' : ' (hidden window)');
+        await pause(180);
+      }
+    } catch (e) {
+      ok = false; how = 'error: ' + (e && e.message);
+      try { api.keybd_event(VK_SHIFT, 0, KEYUP, 0); api.keybd_event(VK_CONTROL, 0, KEYUP, 0); } catch (_) { /* nothing held */ }
+    } finally {
+      try {
+        if (!shown) { api.ShowWindow(target, SW_HIDE); if (!mine) unghost(target); }   // as it was
+        giveBack(back);
+      } catch (_) { /* the focus comes back at the next click */ }
+      setTimeout(() => { pressing = 0; }, 250);
+    }
+    rlog('Zoom app shortcut (' + kind + '): ' + (ok ? 'ok, ' : 'failed, ') + how);
+    return { ok, how };
   }
   function tick() {
+    if (pressing) return;   // the shortcut's moment: Zoom is forward on purpose, not opened by a person
     let list, fg = 0;
     try { list = zoomWindows(); } catch (_) { return; }
     const now = Date.now();
-    try { fg = api.GetForegroundWindow(); policy.foreground(exeOf(fg)); } catch (_) { /* next time */ }
+    try {
+      fg = api.GetForegroundWindow(); const fx = exeOf(fg); policy.foreground(fx);
+      if (fg && fx && fx !== 'zoom.exe') lastOtherFg = fg;
+      // a Zoom window you can't see has the focus around a call (not one you just opened from the taskbar or Start)
+      else if (fg && fx === 'zoom.exe' && ghosted.has(fg) && (now < policy.s.inCallUntil || now - policy.s.lastCall < 12000) && !SHELL.has(policy.s.lastFgExe)) refocus();
+    } catch (_) { /* next time */ }
     for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
     const wins = list.map((h) => ({ h, shown: !!api.IsWindowVisible(h) && !api.IsIconic(h), fg: h === fg }));
     // Zoom has just started (its windows appeared): the CRM's Zoom panel is started again once Zoom is up
@@ -396,6 +484,8 @@ const zoom = (() => {
   return {
     ready: true,
     callActivity(type) { policy.call(type, Date.now()); },
+    key,   // Zoom's own shortcut in the Zoom app: 'end', 'accept' or 'decline'
+    fullscreenInFront,
     // Zoom is kept running all day: started with the app (checked again at 10 and 30 seconds, in case Zoom was still
     // closing when the app opened), and again within 2 minutes if it was quit
     start() {
@@ -464,7 +554,9 @@ function overlayShow() {
   placeOverlay();
   try { overlay.setOpacity(1); } catch (_) { /* not on this system */ }
   if (!overlayOn) { overlayOn = true; shownAt = Date.now(); rlog('screen shown (' + (episode || '-') + ')'); }
-  if (!win.isMinimized()) { if (win.isVisible()) overlay.show(); else overlay.showInactive(); }
+  // it takes the focus only if you're in the CRM; working in another program (a video on the other screen), it appears
+  // without taking it
+  if (!win.isMinimized()) { if (win.isVisible() && win.isFocused()) overlay.show(); else overlay.showInactive(); }
   pushReady();
 }
 function overlayHide(why) {
@@ -480,9 +572,10 @@ function overlayHide(why) {
   }, 180);
   leaveTimer = setTimeout(() => {
     leaveTimer = null; clearInterval(fadeTimer); fadeTimer = null;
+    const had = !!(overlay && !overlay.isDestroyed() && overlay.isFocused()) || !!(win && !win.isDestroyed() && win.isFocused());
     if (overlay && !overlay.isDestroyed()) overlay.hide();
     overlayOn = false;
-    if (win && !win.isDestroyed()) { win.focus(); win.webContents.focus(); }
+    if (had && win && !win.isDestroyed()) { win.focus(); win.webContents.focus(); }   // back to the CRM only if you were there
   }, 540);
 }
 function startEpisode(kind, then) {
@@ -573,6 +666,8 @@ ipcMain.on('fx-status', (e, s) => {
 });
 ipcMain.handle('fx-zoom-status', () => zoom.status());
 ipcMain.on('fx-open-zoom', () => zoom.open());
+// the CRM page asks: end, answer or decline the call in the Zoom app itself (when Zoom's panel lost track of it)
+ipcMain.handle('fx-zoom-key', (e, kind) => (win && !win.isDestroyed() && e.sender === win.webContents ? zoom.key(String(kind || '')) : { ok: false, how: 'not the CRM window' }));
 
 // A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
@@ -598,7 +693,9 @@ ipcMain.on('fx-win', (e, what) => {   // the red, yellow and green buttons (on t
   else if (what === 'min') w.minimize();
   else if (what === 'max') { if (w.isMaximized()) w.unmaximize(); else w.maximize(); }
 });
-ipcMain.on('fx-attention', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
+// something new while the app is behind: its taskbar icon flashes, but not over a full-screen video or game (Windows
+// would show the taskbar on top of it)
+ipcMain.on('fx-attention', () => { if (win && !win.isDestroyed() && !win.isFocused() && !zoom.fullscreenInFront()) win.flashFrame(true); });
 ipcMain.on('fx-focus', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });   // a notification was clicked
 ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || win || undefined }); });
 
@@ -622,11 +719,12 @@ function buildMenu() {
     { label: 'Zoom', submenu: [
       { label: 'Open Zoom', accelerator: 'CmdOrCtrl+Shift+Z', enabled: zoom.ready, click: () => zoom.open() },
       { label: 'Start Zoom if it is closed', enabled: zoom.ready, click: () => zoom.ensureRunning(false) },
+      { label: 'Hang up the call in Zoom', enabled: zoom.ready, click: () => zoom.key('end') },
       { label: 'Check everything again', click: () => { if (!episode) startEpisode('recover'); } },
       { label: 'Status', click: () => {
         const v = ready.view(Date.now());
         dialog.showMessageBox(win, { title: 'Status', message: 'What the app sees',
-          detail: v.steps.map((x) => x.label + ': ' + x.state + (x.detail ? ' (' + x.detail + ')' : '')).join('\n') + '\n\n' + zoom.describe().split('\n\nZoom windows')[0] +
+          detail: v.steps.map((x) => x.label + ': ' + x.state + (x.detail ? ' (' + x.detail + ')' : '')).join('\n') + '\n\n' + zoom.describe() +
             '\n\nScreen: ' + (episode || 'not up') + '\n' + LOG.slice(-15).join('\n') });
       } },
     ] },
