@@ -299,7 +299,7 @@ const zoom = (() => {
   // typing in). Windows only lets a program hand the focus over right after a key press, so a lone Alt press (which
   // does nothing by itself) comes first; otherwise Windows refuses and flashes the taskbar instead, which shows the
   // taskbar over a full-screen video.
-  let lastOtherFg = 0;   // the last window with the focus that wasn't Zoom's
+  let lastOtherFg = 0, lastFgSeen = 0;   // the last window with the focus that wasn't Zoom's; the last one logged
   function giveBack(target) {
     const h = target && api.IsWindow(target) ? target : crmHandle();
     if (!h) return;
@@ -315,7 +315,12 @@ const zoom = (() => {
     if (!win || win.isDestroyed() || now - refocusedAt < 400) return;
     refocusedAt = now;
     const target = lastOtherFg;
-    setTimeout(() => { try { const f = api.GetForegroundWindow(); if (exeOf(f) === 'zoom.exe' && ghosted.has(f)) giveBack(target); } catch (_) { /* next time */ } }, 60);
+    setTimeout(() => {
+      try {
+        const f = api.GetForegroundWindow();
+        if (exeOf(f) === 'zoom.exe' && ghosted.has(f)) { giveBack(target); rlog('focus given back to ' + (exeOf(target) || 'the CRM') + ' (now ' + exeOf(api.GetForegroundWindow()) + ')'); }
+      } catch (_) { /* next time */ }
+    }, 60);
   }
   // A full-screen program in front (a video, a game, a presentation): the app doesn't flash its taskbar icon then
   function fullscreenInFront() {
@@ -390,6 +395,7 @@ const zoom = (() => {
     const now = Date.now();
     try {
       fg = api.GetForegroundWindow(); const fx = exeOf(fg); policy.foreground(fx);
+      if (fg !== lastFgSeen) { lastFgSeen = fg; rlog('focus: ' + (fx || '?') + (fx === 'zoom.exe' ? ' ' + classOf(fg) + (ghosted.has(fg) ? ' (out of sight)' : '') : '')); }
       if (fg && fx && fx !== 'zoom.exe') lastOtherFg = fg;
       // a Zoom window you can't see has the focus around a call (not one you just opened from the taskbar or Start)
       else if (fg && fx === 'zoom.exe' && ghosted.has(fg) && (now < policy.s.inCallUntil || now - policy.s.lastCall < 12000) && !SHELL.has(policy.s.lastFgExe)) refocus();
@@ -454,15 +460,15 @@ const zoom = (() => {
       for (let i = 0; i < 4000; i++) {
         h = api.FindWindowExW(0, h, null, null);
         if (!h) break;
-        if (!isZoom(h)) continue;
-        out.push(classOf(h) + (api.IsWindowVisible(h) ? ' (shown)' : ''));
+        if (!isZoom(h) || !api.IsWindowVisible(h)) continue;   // only the ones on screen (Zoom keeps about a hundred hidden)
+        out.push(classOf(h) + (ghosted.has(h) ? ' (out of sight)' : ''));
       }
     } catch (e) { out.push('error: ' + (e && e.message)); }
     const s = signedIn();
     return 'Zoom installed: ' + (known.installed == null ? 'checking' : known.installed ? 'yes' : 'no') +
       '\nZoom running: ' + (known.running == null ? 'checking' : known.running ? 'yes' : 'no') + (known.updating ? ' (updating itself)' : '') +
       '\nZoom signed in: ' + (s == null ? 'not known' : s ? 'yes' : 'no') +
-      '\n\nZoom windows (' + out.length + '):\n' + (out.slice(0, 25).join('\n') || 'none');
+      '\n\nZoom windows on screen (' + out.length + '):\n' + (out.slice(0, 25).join('\n') || 'none');
   }
   function ensureRunning(show) {
     checkRunning((running) => {
@@ -724,7 +730,7 @@ function buildMenu() {
         const v = ready.view(Date.now());
         dialog.showMessageBox(win, { title: 'Status', message: 'What the app sees',
           detail: v.steps.map((x) => x.label + ': ' + x.state + (x.detail ? ' (' + x.detail + ')' : '')).join('\n') + '\n\n' + zoom.describe() +
-            '\n\nScreen: ' + (episode || 'not up') + '\n' + LOG.slice(-15).join('\n') });
+            '\n\nScreen: ' + (episode || 'not up') + '\n' + LOG.slice(-30).join('\n') });
       } },
     ] },
     { label: 'Help', submenu: [
