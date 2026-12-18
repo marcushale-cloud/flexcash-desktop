@@ -113,4 +113,24 @@ t('a call placed while Zoom was closed: Zoom starting shows (sign in if it asks)
   const b = run(p, T + 18015, T + 19000, [{ h: H, shown: true, fg: true }]);
   assert.ok(acts(b, H).includes('ghost'), 'then out of the way for the call');
 });
+t('Zoom opened with no call on while its window was still kept out of sight (main.js shows it): it stays, never closed', () => {
+  const p = createPolicy(); const T = 1e9;
+  p.call('zp-call-ended-event', T);
+  run(p, T, T + 100, [{ h: H, shown: false }], 'flexcashcapital crm.exe');
+  // Zoom brings it up during the call's last seconds: kept out of sight
+  p.call('zp-call-connected-event', T + 200); const a0 = run(p, T + 215, T + 400, [{ h: H, shown: true, fg: false }]);
+  assert.ok(acts(a0, H).includes('ghost'));
+  p.call('zp-call-ended-event', T + 500);
+  p.allow(H, T + 20000);   // later, no call on, you click Zoom: main.js puts it back and tells the rules
+  const a = run(p, T + 20015, T + 80000, [{ h: H, shown: true, fg: true }], 'flexcashcapital crm.exe');
+  assert.deepStrictEqual([...new Set(acts(a, H))], []);
+});
+t('after that, a call that brings it to the front takes it out of sight again', () => {
+  const p = createPolicy(); const T = 1e9;
+  p.allow(H, T);
+  run(p, T + 15, T + 100, [{ h: H, shown: true, fg: false }], 'flexcashcapital crm.exe');
+  p.call('zp-make-call', T + 60000);
+  const a = run(p, T + 60015, T + 61000, [{ h: H, shown: true, fg: true }]);
+  assert.ok(acts(a, H).includes('ghost'));
+});
 console.log(pass + ' passed');

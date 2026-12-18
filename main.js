@@ -205,6 +205,8 @@ const zoom = (() => {
       IsWindow: u.func('int __stdcall IsWindow(intptr_t h)'),
       MonitorFromWindow: u.func('intptr_t __stdcall MonitorFromWindow(intptr_t h, uint32_t flags)'),
       GetMonitorInfoW: u.func('int __stdcall GetMonitorInfoW(intptr_t m, _Inout_ MONITORINFO *mi)'),
+      GetWindowTextW: u.func('int __stdcall GetWindowTextW(intptr_t h, void *buf, int max)'),
+      RedrawWindow: u.func('int __stdcall RedrawWindow(intptr_t h, intptr_t rc, intptr_t rgn, uint32_t flags)'),
     };
   } catch (err) { console.error('zoom api', err); return off; }
 
@@ -237,6 +239,11 @@ const zoom = (() => {
       if (!h) break;
       if (isZoom(h)) out.push(h);
     }
+    // also Zoom's main window under any title (Zoom renames it when signed out, say), and every window the app is
+    // keeping hidden, for as long as it exists: a window is never left see-through because its title changed
+    h = 0;
+    for (let i = 0; i < 10; i++) { h = api.FindWindowExW(0, h, 'ZPPTMainFrmWndClassEx', null); if (!h) break; if (isZoom(h) && out.indexOf(h) === -1) out.push(h); }
+    for (const g of ghosted.keys()) if (out.indexOf(g) === -1 && api.IsWindow(g)) out.push(g);
     return out;
   }
 
@@ -247,7 +254,7 @@ const zoom = (() => {
   const ghosted = new Map();    // window -> { mode, ex, rect }: how to put it back exactly
   const policy = require('./zoompolicy').createPolicy();
   const { SHELL } = require('./zoompolicy');   // when to keep it out of sight (see zoompolicy.js)
-  let refocusedAt = 0, hadZoom = false;
+  let refocusedAt = 0, hadZoom = false, shownFor = 0;
   const appStartedAt = Date.now();
   const SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, AWAY = -32000;
   function ghost(h) {
@@ -269,7 +276,7 @@ const zoom = (() => {
     const g = ghosted.get(h);
     if (!g) return;
     ghosted.delete(h);
-    if (g.mode === 'clear') api.SetWindowLongPtrW(h, GWL_EXSTYLE, g.ex);   // dropping "layered" again restores normal drawing
+    if (g.mode === 'clear') { api.SetWindowLongPtrW(h, GWL_EXSTYLE, g.ex); redraw(h); }   // dropping "layered" again restores normal drawing
     else {
       const r = {};
       api.GetWindowRect(h, r);
@@ -281,8 +288,44 @@ const zoom = (() => {
   }
   // Every window the app hid is put back as it was when the app closes (otherwise a see-through Zoom window would stay
   // see-through until Zoom restarts), and on start any window a previous run left hidden is repaired.
+  // Zoom asked to draw its window again (after it comes back from see-through, so it never stays a blank black box)
+  function redraw(h) {
+    try {
+      api.SetWindowPos(h, 0, 0, 0, 0, 0, 0x20 | 2 | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);   // FRAMECHANGED | NOMOVE
+      api.RedrawWindow(h, 0, 0, 0x1 | 0x4 | 0x80 | 0x100 | 0x400);   // INVALIDATE | ERASE | ALLCHILDREN | UPDATENOW | FRAME
+    } catch (_) { /* Zoom redraws at its next change anyway */ }
+  }
+  // A Zoom window still hidden by this app (see-through, or moved off the screen) that the app no longer keeps track of:
+  // Zoom renamed it (signed out, say), or an earlier run of the app left it that way. It is put back so it can be seen.
+  function hiddenByUs(h) {
+    const ex = Number(api.GetWindowLongPtrW(h, GWL_EXSTYLE));
+    if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_TOOLWINDOW) && (ex & WS_EX_LAYERED)) return 'see-through';
+    if (!api.IsIconic(h)) { const r = {}; api.GetWindowRect(h, r); if (r.left <= -20000) return 'off the screen'; }
+    return '';
+  }
+  function fixOne(h) {
+    if (ghosted.has(h)) { unghost(h); return true; }
+    const why = hiddenByUs(h);
+    if (!why) return false;
+    const ex = Number(api.GetWindowLongPtrW(h, GWL_EXSTYLE));
+    if (why === 'see-through') { api.SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~(WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED)); redraw(h); }
+    else api.SetWindowPos(h, 0, 120, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return true;
+  }
+  function titleOf(h) { const buf = Buffer.alloc(512); const n = api.GetWindowTextW(h, buf, 256); return buf.toString('utf16le', 0, Math.max(0, n) * 2); }
+  // every top-level window Zoom has (about a hundred, most hidden); only used on demand, never every tick
+  function allZoom() {
+    const out = []; let h = 0;
+    for (let i = 0; i < 4000; i++) { h = api.FindWindowExW(0, h, null, null); if (!h) break; if (isZoom(h)) out.push(h); }
+    return out;
+  }
+  // only Zoom's own app windows (main, sign-in, "Zoom Workplace"): its small notification windows are see-through on purpose
+  const MAIN_CLASSES = new Set(['ZPPTMainFrmWndClassEx', 'ZPFTEWndClass']);
+  const isMainWindow = (h) => MAIN_CLASSES.has(classOf(h)) || titleOf(h) === TITLE;
+  function repairAll() { let n = 0; for (const h of allZoom()) { try { if (isMainWindow(h) && fixOne(h)) n++; } catch (_) { /* next */ } } return n; }
   function restoreAll() { for (const h of Array.from(ghosted.keys())) { try { unghost(h); } catch (_) { /* gone */ } } }
   function repair() {
+    try { const n = repairAll(); if (n) rlog('start: ' + n + ' Zoom window(s) an earlier run left hidden were put back'); } catch (_) { /* below */ }
     let list = [];
     try { list = zoomWindows(); } catch (_) { return; }
     for (const h of list) {
@@ -398,10 +441,16 @@ const zoom = (() => {
       fg = api.GetForegroundWindow(); const fx = exeOf(fg); policy.foreground(fx);
       if (fg !== lastFgSeen) { lastFgSeen = fg; rlog('focus: ' + (fx || '?') + (fx === 'zoom.exe' ? ' ' + classOf(fg) + (ghosted.has(fg) ? ' (out of sight)' : '') : '')); }
       if (fg && fx && fx !== 'zoom.exe') lastOtherFg = fg;
+      // No call on, and a Zoom window you can't see has the focus: you opened Zoom (taskbar, tray, desktop icon,
+      // a Zoom notification...). It is shown, whatever hid it. Calls never reach here: around a call it stays hidden.
+      else if (fg && fx === 'zoom.exe' && !(now < policy.s.inCallUntil || now - policy.s.lastCall < 12000) && fg !== shownFor) {
+        if (ghosted.has(fg) || (isMainWindow(fg) && hiddenByUs(fg))) { shownFor = fg; fixOne(fg); policy.allow(fg, now); rlog('Zoom opened with no call on: its window ' + classOf(fg) + ' shown'); }
+      }
       // a Zoom window you can't see has the focus around a call (not one you just opened from the taskbar or Start)
       else if (fg && fx === 'zoom.exe' && ghosted.has(fg) && (now < policy.s.inCallUntil || now - policy.s.lastCall < 12000) && !SHELL.has(policy.s.lastFgExe)) refocus();
     } catch (_) { /* next time */ }
-    for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good
+    if (fg !== shownFor && !(fg && isZoom(fg))) shownFor = 0;
+    for (const h of Array.from(ghosted.keys())) if (list.indexOf(h) === -1) ghosted.delete(h);   // closed for good (the list keeps every one that still exists)
     const wins = list.map((h) => ({ h, shown: !!api.IsWindowVisible(h) && !api.IsIconic(h), fg: h === fg }));
     // Zoom has just started (its windows appeared): the CRM's Zoom panel is started again once Zoom is up
     if (list.length && !hadZoom && now - appStartedAt > 3000 && now - zoomStartedAt > 30000) { policy.started(now); tellPage('started'); }
@@ -447,8 +496,8 @@ const zoom = (() => {
   }
   function signedIn() {
     try {
-      if (findClass('ZPPTMainFrmWndClassEx')) return true;
       if (findClass('ZPFTEWndClass', true)) return false;   // its sign-in window, on screen (a hidden leftover one never counts)
+      if (findClass('ZPPTMainFrmWndClassEx')) return true;
     } catch (_) { /* not known */ }
     return null;
   }
@@ -462,7 +511,8 @@ const zoom = (() => {
         h = api.FindWindowExW(0, h, null, null);
         if (!h) break;
         if (!isZoom(h) || !api.IsWindowVisible(h)) continue;   // only the ones on screen (Zoom keeps about a hundred hidden)
-        out.push(classOf(h) + (ghosted.has(h) ? ' (out of sight)' : ''));
+        const t = titleOf(h), why = ghosted.has(h) ? 'out of sight' : hiddenByUs(h);
+        out.push(classOf(h) + (t ? ' "' + t.slice(0, 40) + '"' : '') + (why ? ' (' + why + ')' : ''));
       }
     } catch (e) { out.push('error: ' + (e && e.message)); }
     const s = signedIn();
@@ -510,6 +560,7 @@ const zoom = (() => {
     status: () => ({ installed: known.installed, running: known.running, updating: known.updating, signedIn: signedIn() }),
     open() {   // the app's "Open Zoom": shows Zoom's window as normal (to sign in, check settings...)
       policy.open(Date.now());
+      try { const n = repairAll(); if (n) rlog('Open Zoom: ' + n + ' hidden Zoom window(s) put back'); } catch (_) { /* below */ }
       const list = zoomWindows();
       if (!list.length) return ensureRunning(true);
       for (const h of list) { unghost(h); api.ShowWindow(h, 9); api.SetForegroundWindow(h); }

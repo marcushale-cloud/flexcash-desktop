@@ -33,7 +33,9 @@ function createPolicy() {
       else if (/ended|log-completed/.test(type)) s.inCallUntil = 0;
       for (const r of s.wins.values()) if (r.allowed && !r.explicit && now - r.allowedAt < LATE_EVENT_MS) r.retake = true;
     },
-    open(now) { s.allowUntil = now + 30000; },   // the app's "Open Zoom"
+    open(now) { s.allowUntil = now + 30000; },
+    // main.js showed this window because you opened Zoom with no call on: it stays on screen like any window you open
+    allow(h, now) { const r = rec(h); Object.assign(r, { shown: true, allowed: true, allowedAt: now, explicit: false, retake: false, ghost: false }); },   // the app's "Open Zoom"
     started(now) { s.startedAt = now; },   // the app just started Zoom: its first window is Zoom starting, not a call popup
     foreground(exe) { if (exe && exe !== 'zoom.exe') s.lastFgExe = exe; },
     // wins: [{ h, shown, fg }] (shown = visible and not minimized; fg = it is the foreground window). Returns actions.
