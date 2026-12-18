@@ -675,6 +675,7 @@ ipcMain.on('fx-status', (e, s) => {
 });
 ipcMain.handle('fx-zoom-status', () => zoom.status());
 ipcMain.on('fx-open-zoom', () => zoom.open());
+ipcMain.on('fx-version', (e) => { e.returnValue = app.getVersion(); });   // the CRM page puts it in its reports (which version each agent runs)
 
 // A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
@@ -764,6 +765,18 @@ function setupUpdates() {
   updater.on('error', (e) => console.error('update', e && e.message));
   checkUpdates(false);
   setInterval(() => checkUpdates(false), 4 * 3600 * 1000);
+  // A downloaded update installs by itself (the app closes and opens again) outside calling hours, when nobody has
+  // been on a call for 30 minutes: agents never stay on an old version because they never closed the app.
+  setInterval(() => {
+    if (!updateReady || quitting) return;
+    const ny = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const h = ny.getHours() + ny.getMinutes() / 60, weekend = ny.getDay() === 0 || ny.getDay() === 6;
+    const calling = !weekend && h >= 8.5 && h < 17.5;
+    if (calling || Date.now() - (lastCallAt || 0) < 30 * 60e3 || (page && page.session)) return;   // never in the middle of a dialer session
+    rlog('installing the downloaded update by itself (outside calling hours, no calls for 30 minutes)');
+    quitting = true;
+    try { updater.quitAndInstall(true, true); } catch (e) { quitting = false; console.error('update install', e && e.message); }
+  }, 5 * 60e3);
 }
 
 // ------------------------------------------------------------------ start
