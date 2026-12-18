@@ -496,8 +496,8 @@ const zoom = (() => {
   }
   function signedIn() {
     try {
+      if (findClass('ZPPTMainFrmWndClassEx')) return true;   // the main window is only there when signed in (an old sign-in window can linger)
       if (findClass('ZPFTEWndClass', true)) return false;   // its sign-in window, on screen (a hidden leftover one never counts)
-      if (findClass('ZPPTMainFrmWndClassEx')) return true;
     } catch (_) { /* not known */ }
     return null;
   }
@@ -563,7 +563,10 @@ const zoom = (() => {
       try { const n = repairAll(); if (n) rlog('Open Zoom: ' + n + ' hidden Zoom window(s) put back'); } catch (_) { /* below */ }
       const list = zoomWindows();
       if (!list.length) return ensureRunning(true);
-      for (const h of list) { unghost(h); api.ShowWindow(h, 9); api.SetForegroundWindow(h); }
+      // only Zoom's main window (signed in), never an old sign-in window Zoom keeps hidden; the sign-in window only when
+      // Zoom has no main window (signed out)
+      const main = list.find((h) => classOf(h) === 'ZPPTMainFrmWndClassEx') || list.find((h) => classOf(h) === 'ZPFTEWndClass') || list[0];
+      fixOne(main); api.ShowWindow(main, 9); redraw(main); api.SetForegroundWindow(main);
     },
   };
 })();
