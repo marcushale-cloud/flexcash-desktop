@@ -277,6 +277,42 @@ if (PANEL.test(location.href) && window.top !== window) {
     step();
   }
 
+  // ------------------------------------------------------------------ calls that don't go through
+  // When Zoom can't put a call through (the number is unavailable, not in service, invalid), it shows an error in the
+  // panel ("The number you dialed is temporarily unavailable. Error code: 1102480") and goes back to its keypad, with no
+  // call left to hang up. The CRM is told the error's words at once (nothing else from the page), so it ends the call
+  // itself and moves on instead of pressing a button that isn't there.
+  const DEAD = /temporarily unavailable|not available|unavailable|not in service|no longer in service|disconnected|cannot be completed|can't be completed|invalid (phone )?number|not a valid|call failed|unable to (connect|complete)|error code/i;
+  const TOASTS = '[role="alert"], [role="alertdialog"], [role="status"], [class*="toast" i], [class*="snackbar" i], [class*="notification" i], [class*="MuiAlert" i], [class*="error" i]';
+  let lastErr = '', lastErrAt = 0;
+  function errorsShown() {
+    const out = [];
+    all(roots(), TOASTS).forEach((el) => {
+      if (!shown(el)) return;
+      const t = text(el).slice(0, 240);
+      if (t && DEAD.test(t) && out.indexOf(t) === -1) out.push(t);
+    });
+    return out;
+  }
+  let errTimer = null;
+  function checkErrors() {
+    errTimer = null;
+    let list = [];
+    try { list = errorsShown(); } catch (_) { return; }
+    const t = list[0];
+    if (!t) return;
+    if (t === lastErr && Date.now() - lastErrAt < 8000) return;   // the same error, already said
+    lastErr = t; lastErrAt = Date.now();
+    CRM.forEach((o) => { try { window.parent.postMessage({ __zdEvent: { kind: 'call-error', text: t } }, o); } catch (_) { /* not the CRM */ } });
+  }
+  const watchErrors = () => {
+    try {
+      new MutationObserver(() => { if (!errTimer) errTimer = setTimeout(checkErrors, 250); })
+        .observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (_) { /* no observer: the CRM's other checks still end such a call */ }
+  };
+  if (document.documentElement) watchErrors(); else document.addEventListener('DOMContentLoaded', watchErrors, { once: true });
+
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent || CRM.indexOf(e.origin) === -1) return;
     const d = e.data;
