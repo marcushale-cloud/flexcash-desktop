@@ -729,7 +729,9 @@ ipcMain.on('fx-status', (e, s) => {
 });
 ipcMain.handle('fx-zoom-status', () => zoom.status());
 ipcMain.on('fx-open-zoom', () => zoom.open());
-ipcMain.on('fx-version', (e) => { e.returnValue = app.getVersion(); });   // the CRM page puts it in its reports (which version each agent runs)
+ipcMain.on('fx-version', (e) => { e.returnValue = app.getVersion(); });
+ipcMain.handle('fx-update-state', () => ({ ready: updateReady, version: updateVersion, current: app.getVersion() }));   // a downloaded update waiting
+ipcMain.on('fx-restart-update', (e) => { if (e.sender === (win && win.webContents)) restartToUpdate(); });   // the CRM's "Restart and update" button   // the CRM page puts it in its reports (which version each agent runs)
 
 // A call is starting or ringing: Zoom's big window that pops up next is a call popup. And if Zoom was closed (quit
 // from its tray icon, or never opened today), it's started now: the CRM sees no ringing, restarts its Zoom panel and
@@ -762,7 +764,7 @@ ipcMain.on('fx-focus', () => { if (win && !win.isDestroyed()) { if (win.isMinimi
 ipcMain.on('fx-menu', (e) => { const m = Menu.getApplicationMenu(); if (m) m.popup({ window: BrowserWindow.fromWebContents(e.sender) || win || undefined }); });
 
 // ------------------------------------------------------------------ menu (press Alt to see it)
-let updateReady = false;
+let updateReady = false, updateVersion = '';
 function buildMenu() {
   const isWin = process.platform === 'win32';
   const startsWithComputer = app.getLoginItemSettings().openAtLogin;
@@ -815,7 +817,11 @@ function setupUpdates() {
   try { updater = require('electron-updater').autoUpdater; } catch (e) { console.error('updater', e); return; }
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
-  updater.on('update-downloaded', () => { updateReady = true; buildMenu(); });
+  updater.on('update-downloaded', (info) => {
+    updateReady = true; updateVersion = (info && info.version) || '';
+    buildMenu();
+    try { if (win && !win.isDestroyed()) win.webContents.send('fx-update', { version: updateVersion }); } catch (_) { /* the page asks when it loads */ }   // the CRM shows "Restart and update"
+  });
   updater.on('error', (e) => console.error('update', e && e.message));
   checkUpdates(false);
   setInterval(() => checkUpdates(false), 4 * 3600 * 1000);

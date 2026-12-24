@@ -20,6 +20,9 @@ if (location.origin === CRM_ORIGIN && window.top === window) {
       zoomStatus: () => ipcRenderer.invoke('fx-zoom-status'),   // { installed, running, signedIn } (true, false or null)
       openZoom: () => ipcRenderer.send('fx-open-zoom'),
       version: (() => { try { return ipcRenderer.sendSync('fx-version'); } catch (_) { return ''; } })(),
+      updateState: () => ipcRenderer.invoke('fx-update-state'),   // { ready, version }: an app update downloaded and waiting
+      onUpdate: (cb) => { if (typeof cb === 'function') ipcRenderer.on('fx-update', (_e, v) => { try { cb({ version: String((v && v.version) || '') }); } catch (_) { /* the page's own */ } }); },
+      restartToUpdate: () => ipcRenderer.send('fx-restart-update'),
     });
   } catch (_) { /* already there */ }
   window.addEventListener('message', (e) => {
