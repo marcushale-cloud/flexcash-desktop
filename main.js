@@ -96,6 +96,18 @@ function createWindow() {
     pageFailed = true;
     setTimeout(() => { if (pageFailed && win && !win.isDestroyed()) win.loadURL(url || CRM); }, 10000);
   });
+  // The CRM's page crashed (out of memory, a graphics driver) or froze: it comes back on its own instead of staying blank
+  let crashes = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (d && d.reason === 'clean-exit') return;
+    crashes = crashes.filter((t) => Date.now() - t < 600000).concat(Date.now());
+    try { rlog('CRM page crashed: ' + (d && d.reason)); } catch (_) { /* no log */ }
+    if (crashes.length > 3) return;   // over and over: left for a restart rather than a loop
+    setTimeout(() => { if (win && !win.isDestroyed()) win.loadURL(CRM); }, 1500);
+  });
+  let frozen = null;
+  win.webContents.on('unresponsive', () => { if (!frozen) frozen = setTimeout(() => { frozen = null; if (win && !win.isDestroyed()) win.webContents.reload(); }, 30000); });   // frozen half a minute: reloaded
+  win.webContents.on('responsive', () => { if (frozen) { clearTimeout(frozen); frozen = null; } });
 }
 const windowPrefs = () => ({
   preload: path.join(__dirname, 'preload.js'),
